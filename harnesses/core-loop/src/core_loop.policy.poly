@@ -1,0 +1,25 @@
+// The policy of the core loop's trust scope (SPEC C5). An irreversible tool waits for a person's signed approval
+// (PT12.5); the model's calls are named, since they carry private text to a provider (PL7001); the rest is allowed.
+// A person signs this policy before admission (S194). That an irreversible tool runs only after an approval is held by
+// the first rule and by the tests T7, T8 and S3, not proved: a policy never counts an approved escalation as an allow
+// (assumption A4, gap G3).
+module core_loop_policy
+
+policy core_loop {
+  scope "core_loop"
+  obligation irreversible-escalates "An irreversible tool call waits for a person's approval." rule {
+    when proposal.kind == "effect" && effect.class == "irreversible"
+    require false else escalate  // @S3
+    on unknown escalate
+  }
+  obligation model-calls "A model call is gated: it names the decision that carries the task to a provider." rule {
+    when proposal.kind == "effect" && effect.kind == "decision.agent"
+    require proposal.kind == "effect" else deny
+    on unknown deny
+  }
+  obligation allow-the-rest "Every other effect is allowed." rule {
+    when proposal.kind == "effect"
+    require proposal.kind == "effect" else deny
+    on unknown deny
+  }
+}

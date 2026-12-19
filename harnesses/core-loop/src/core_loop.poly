@@ -1,0 +1,172 @@
+// H0, the core loop (harnesses/core-loop/SPEC.md). One session: call the model with the task, read its answer, run the
+// tool it asks for and call it again, until a final answer, an abstention, a second cut-off, a failed or refused call, a
+// halt, or the turn bound (N = 4).
+//
+// The answer is a Content, since a decision answers one type (G4). Its kind enters as the host's Read, which a require
+// holds to the state Reading (assumption A1). Whether a tool call is reversible is the host's reading too (A2). The
+// transcript is the host's; the machine passes the task and the turn (A3).
+module core_loop
+
+// Declared so that the runtime keeps a taint for every body it stores, which a decision over a Content needs (S302).
+audience { clean < secret }
+
+enum Mode { Idle, Calling, Reading, Acting, Done, Stopped }
+
+enum Reading { Tool, IrreversibleTool, Final, Abstain, Cutoff }
+
+enum Why { None, Final, Abstained, Bound, NoAnswer, Cutoff, Halted }
+
+machine Session {
+  state {
+    mode      : Mode    = Idle
+    turns     : 0..4    = 0
+    reprompts : 0..1    = 0
+    why       : Why     = None
+    task      : Content = none
+    reply     : Content = none
+  }
+
+  terminal mode in { Done, Stopped }
+
+  action Start(t: Content)
+  action Answered(r: Content, conf: Conf, margin: Conf)
+  action NoAnswer()
+  action Read(reading: Reading, call: Content)
+  action ToolDone()
+  action ToolFailed()
+  action Halt()
+
+  on Start(t) {
+    require mode is Idle else reject "not-idle"
+    mode' = Calling
+    turns' = 1
+    task' = t
+    decide agent(task: t, turn: 1)
+  }
+
+  on Answered(r, conf, margin) {
+    require mode is Calling else reject "not-calling"
+    mode' = Reading
+    reply' = r
+  }
+
+  // A provider failure, a policy deny or a budget refusal (PS18.4): the session ends with no answer.
+  on NoAnswer {
+    require mode is Calling else reject "not-calling"
+    mode' = Stopped
+    why' = NoAnswer
+  }
+
+  on Read(reading, call) {
+    require mode is Reading else reject "not-reading"
+    if reading == Tool {
+      mode' = Acting
+      emit tool(call: call)
+    } else {
+      if reading == IrreversibleTool {
+        mode' = Acting
+        emit commit(call: call)
+      } else {
+        if reading == Final {  // @S2
+          mode' = Done
+          why' = Final
+        } else {
+          if reading == Abstain {
+            mode' = Stopped
+            why' = Abstained
+          } else {
+            // A cut-off answer is re-prompted once, within the bound.
+            if reprompts < 1 && turns < 4 {
+              mode' = Calling
+              reprompts' = 1
+              turns' = turns + 1
+              decide agent(task: task, turn: turns + 1)
+            } else {
+              mode' = Stopped
+              why' = Cutoff
+            }
+          }
+        }
+      }
+    }
+  }
+
+  on ToolDone {
+    require mode is Acting else reject "not-acting"
+    if turns < 4 {
+      mode' = Calling
+      turns' = turns + 1
+      decide agent(task: task, turn: turns + 1)
+    } else {
+      mode' = Stopped  // @S1
+      why' = Bound
+    }
+  }
+
+  // A tool that failed, was denied, or waited for a person past the timeout: the model is told and called again.
+  on ToolFailed {
+    require mode is Acting else reject "not-acting"
+    if turns < 4 {
+      mode' = Calling
+      turns' = turns + 1
+      decide agent(task: task, turn: turns + 1)
+    } else {
+      mode' = Stopped  // @S1
+      why' = Bound
+    }
+  }
+
+  // A person or the host stops the session. What is in flight finishes, and its completion meets a terminal state (A5).
+  on Halt {
+    require !(mode is Done) && !(mode is Stopped) else reject "ended"
+    mode' = Stopped
+    why' = Halted
+  }
+
+  decision agent(task: Content, turn: 1..4) -> Content {
+    provider "main"
+    prices "prices/main.json" max input tokens 20000 max tokens 2000 budget session
+    labels { egress:external, read:private }
+    timeout 60s
+    ok(r) -> Answered(r: r.answer, conf: r.conf, margin: r.margin)
+    failed -> NoAnswer()
+  }
+
+  effect tool(call: Content) {
+    kind "tool.run"
+    labels { exec }
+    class reversible
+    targets { exec: ["core-loop-tool"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+
+  // One attempt, so no retry can run it twice (PS23.4, G1). The policy escalates it (core_loop.policy.poly).
+  effect commit(call: Content) {
+    kind "tool.commit"
+    labels { exec }
+    class irreversible
+    targets { exec: ["core-loop-tool"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+
+  path property calls-bounded: count("decision.agent") <= 4
+  liveness ends: !(mode is Idle) leads to (mode is Done || mode is Stopped) under fair { Answered | NoAnswer, Read, ToolDone | ToolFailed }
+  // Written first as `never emit tool() while !(mode is Reading)`: vacuous, since the require of Read already keeps every
+  // emitting step in Reading, so the check was INCONCLUSIVE (PT12.3). As step properties they are exercised on every
+  // accepted Read, and say more: a tool follows a reading of that kind of tool, and nothing else emits one.
+  step property tool-after-reading: emits(tool) implies (action == Read && reading == Tool)
+  step property commit-after-reading: emits(commit) implies (action == Read && reading == IrreversibleTool)
+  step property final-ends: (action == Read && reading == Final) implies (!emits(tool) && !emits(commit))
+  invariant stopped-has-a-reason: mode is Stopped implies why != None
+  invariant done-is-final: mode is Done implies why == Final
+}
+
+// The per-run cap's instance is the decision's instance (PS18.4), and the decision is declared in Session, so this cap
+// bounds each session. Each call reserves its limits: 20,000 input and 2,000 output tokens, 0.09 USD at the table.
+budget session {
+  cap usd 0.25 per run
+}

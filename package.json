@@ -1,0 +1,16 @@
+{
+  "name": "poly-harnesses",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Agent harnesses written in poly: a core loop, a rebuild of Pi and a rebuild of DeepSeek Harness, each checked by poly before it runs.",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "test:core-loop": "node --no-warnings --test \"harnesses/core-loop/test/*.test.mjs\"",
+    "test:pi": "node --no-warnings --test \"harnesses/pi/test/*.test.mjs\"",
+    "test:dsh": "node --no-warnings --test \"harnesses/dsh/test/*.test.mjs\""
+  }
+}

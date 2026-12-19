@@ -1,0 +1,6 @@
+{
+  "poly": "1",
+  "name": "pi",
+  "modules": ["src/pi.poly", "src/pi.policy.poly"],
+  "handlers": ["src/handlers/classify.mjs", "src/handlers/tools.mjs"]
+}

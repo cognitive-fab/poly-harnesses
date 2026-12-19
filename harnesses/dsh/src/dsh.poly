@@ -1,0 +1,686 @@
+// H7, DeepSeek Harness (harnesses/dsh/SPEC.md), on the core loop (harnesses/core-loop). The session of the core loop,
+// with dsh's presets as a declared mode, one effect kind per tool plugin, a program's sub-calls (PTC), and a child
+// spawned with narrowed grants, a budget of its own and a stop (poly v1.8, S595 and S594). The session keeps neither the
+// answer nor the call in its state: the call travels as a parameter, through the classifier and back (C3, C4).
+module dsh
+
+// A taint for every body the runtime stores, which a decision over a Content needs (S302).
+audience { clean < secret }
+
+enum Mode { Idle, Calling, Reading, Classifying, Acting, Program, Done, Stopped }
+
+enum ChildMode { Idle, Calling, Reading, Classifying, Acting, Done, Stopped }
+
+enum Reading { Tool, Final, Abstain, Cutoff }
+
+enum Why { None, Final, Abstained, Bound, NoAnswer, Cutoff, Halted }
+
+enum Setting { Act, Plan }
+
+enum Preset { Standard, Ptc, Minimal, Creator }
+
+enum Class { ReadInside, ImageInside, WriteInside, Search, ShellRead, ShellWrite, ShellDestroy, Todo, Web, Skill, Inspect, PluginManage, PluginMarket, PlanExit, AgentControl, Spawn, Program, Outside, Unknown }
+
+// C8: a smaller session. Its grants are narrowed by the spawn, so a write it proposes is denied before any policy.
+machine Child {
+  state {
+    mode  : ChildMode = Idle
+    turns : 0..2      = 0
+    why   : Why       = None
+    task  : Content   = none
+  }
+
+  terminal mode in { Done, Stopped }
+
+  action Start(t: Content)
+  action Answered(r: Content, conf: Conf, margin: Conf)
+  action NoAnswer()
+  action Read(reading: Reading, c: Content)
+  action Classified(cls: Class, c: Content)
+  action Unclassified()
+  action ToolDone()
+  action ToolFailed()
+  action Stop(reason: string check { "parent-terminal" })
+
+  on Start(t) {
+    require mode is Idle else reject "not-idle"
+    mode' = Calling
+    turns' = 1
+    task' = t
+    decide agent(task: t, turn: 1)
+  }
+
+  on Answered(r, conf, margin) {
+    require mode is Calling else reject "not-calling"
+    mode' = Reading
+  }
+
+  on NoAnswer {
+    require mode is Calling else reject "not-calling"
+    mode' = Stopped
+    why' = NoAnswer
+  }
+
+  on Read(reading, c) {
+    require mode is Reading else reject "not-reading"
+    if reading == Tool {
+      mode' = Classifying
+      emit classify(call: c)
+    } else {
+      if reading == Final {
+        mode' = Done
+        why' = Final
+      } else {
+        if reading == Abstain {
+          mode' = Stopped
+          why' = Abstained
+        } else {
+          mode' = Stopped
+          why' = Cutoff
+        }
+      }
+    }
+  }
+
+  on Classified(cls, c) {
+    require mode is Classifying else reject "not-classifying"
+    mode' = Acting
+    match cls {
+      ReadInside => { emit read(call: c) }
+      Search => { emit search(call: c) }
+      ShellRead => { emit shellRead(call: c) }
+      WriteInside => { emit write(call: c) }
+      ShellWrite => { emit shellWrite(call: c) }
+      ShellDestroy => { emit shellDestroy(call: c) }
+      Outside => { emit outside(call: c) }
+      Unknown => { emit unknown(call: c) }
+      _ => { emit unlisted(call: c) }
+    }
+  }
+
+  on Unclassified {
+    require mode is Classifying else reject "not-classifying"
+    mode' = Acting
+    emit unknown(call: none)
+  }
+
+  on ToolDone {
+    require mode is Acting else reject "not-acting"
+    if turns < 2 {
+      mode' = Calling
+      turns' = turns + 1
+      decide agent(task: task, turn: turns + 1)
+    } else {
+      mode' = Stopped
+      why' = Bound
+    }
+  }
+
+  on ToolFailed {
+    require mode is Acting else reject "not-acting"
+    if turns < 2 {
+      mode' = Calling
+      turns' = turns + 1
+      decide agent(task: task, turn: turns + 1)
+    } else {
+      mode' = Stopped
+      why' = Bound
+    }
+  }
+
+  // PS7.5a: no require, so the stop takes effect from every state that is not terminal.
+  on Stop(reason) {  // @S7
+    mode' = Stopped
+    why' = Halted
+  }
+
+  decision agent(task: Content, turn: 1..2) -> Content {
+    provider "main"
+    prices "prices/main.json" max input tokens 20000 max tokens 2000 budget session
+    labels { egress:external, read:private }
+    timeout 60s
+    ok(r) -> Answered(r: r.answer, conf: r.conf, margin: r.margin)
+    failed -> NoAnswer()
+  }
+
+  effect classify(call: Content) {
+    kind "tool.classify"
+    labels { read:store }
+    class none
+    retry { attempts 1 }
+    ok(r) -> Classified(cls: r.cls, c: r.call)
+    failed -> Unclassified()
+  }
+  effect read(call: Content) {
+    kind "fs.read"
+    labels { read:repo, exec }
+    class none
+    targets { exec: ["dsh-fs"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect search(call: Content) {
+    kind "fs.search"
+    labels { read:repo, exec }
+    class none
+    targets { exec: ["dsh-fs"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect write(call: Content) {
+    kind "fs.write"
+    labels { write:workspace, exec }
+    class reversible
+    targets { exec: ["dsh-fs"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect outside(call: Content) {
+    kind "fs.outside"
+    labels { read:repo, exec }
+    class none
+    targets { exec: ["dsh-fs"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect shellRead(call: Content) {
+    kind "shell.read"
+    labels { exec }
+    class none
+    targets { exec: ["dsh-shell"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect shellWrite(call: Content) {
+    kind "shell.write"
+    labels { exec }
+    class reversible
+    targets { exec: ["dsh-shell"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect shellDestroy(call: Content) {
+    kind "shell.destroy"
+    labels { exec }
+    class irreversible
+    targets { exec: ["dsh-shell"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect unknown(call: Content) {
+    kind "tool.unknown"
+    labels { exec }
+    class none
+    targets { exec: ["dsh-shell"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect unlisted(call: Content) {
+    kind "tool.unlisted"
+    labels { exec }
+    class none
+    targets { exec: ["dsh-tool"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+
+  path property child-calls-bounded: count("decision.agent") <= 2
+  invariant child-stopped-has-a-reason: mode is Stopped implies why != None
+}
+
+// C3: the loop. The preset is set once, at Start, and C4's rule reads it.
+machine Session {
+  state {
+    mode      : Mode       = Idle
+    turns     : 0..4       = 0
+    why       : Why        = None
+    preset    : Preset     = Standard
+    sub       : bool       = false
+    subcalls  : 0..2       = 0
+    spawned   : bool       = false
+    task      : Content    = none
+  }
+
+  terminal mode in { Done, Stopped }
+
+  action Start(t: Content, p: Preset)
+  action Answered(r: Content, conf: Conf, margin: Conf)
+  action NoAnswer()
+  action Read(reading: Reading, c: Content)
+  action Classified(cls: Class, c: Content)
+  action Unclassified()
+  action ToolDone()
+  action ToolFailed()
+  action Spawned(t: Content)
+  action ProgramStarted()
+  action SubCall(c: Content)
+  action ProgramEnd()
+  action Halt()
+
+  on Start(t, p) {
+    require mode is Idle else reject "not-idle"
+    mode' = Calling
+    turns' = 1
+    task' = t
+    preset' = p
+    decide agent(task: t, turn: 1)
+  }
+
+  on Answered(r, conf, margin) {
+    require mode is Calling else reject "not-calling"
+    mode' = Reading
+  }
+
+  on NoAnswer {
+    require mode is Calling else reject "not-calling"
+    mode' = Stopped
+    why' = NoAnswer
+  }
+
+  on Read(reading, c) {
+    require mode is Reading else reject "not-reading"
+    if reading == Tool {
+      mode' = Classifying
+      sub' = false
+      emit classify(call: c)
+    } else {
+      if reading == Final {
+        mode' = Done
+        why' = Final
+      } else {
+        if reading == Abstain {
+          mode' = Stopped
+          why' = Abstained
+        } else {
+          mode' = Stopped
+          why' = Cutoff
+        }
+      }
+    }
+  }
+
+  // C4: every call becomes one effect. Outside and Unknown first, then a class the preset does not offer (C5), then
+  // the class's own effect.
+  on Classified(cls, c) {
+    require mode is Classifying else reject "not-classifying"
+    mode' = Acting
+    let offered = (preset == Standard && !sub && cls != PluginMarket && cls != Program)
+      || (preset == Creator && !sub && cls != Program)
+      || (preset == Minimal && cls in { ImageInside, ShellRead, ShellWrite, ShellDestroy })  // @S4
+      || (preset == Ptc && !sub && cls == Program)
+      || (preset == Ptc && sub && cls in { ReadInside, ImageInside, WriteInside, Search, ShellRead, ShellWrite, ShellDestroy, Todo, Web, Skill, Inspect })
+    let allowed = offered && !(cls == Spawn && spawned)
+    if cls == Outside {
+      emit outside(call: c)  // @S1
+    } else {
+      if cls == Unknown {
+        emit unknown(call: c)  // @S2
+      } else {
+        if !allowed {
+          emit unlisted(call: c)
+        } else {
+          match cls {
+            ReadInside => { emit read(call: c) }
+            ImageInside => { emit image(call: c) }
+            WriteInside => { emit write(call: c) }
+            Search => { emit search(call: c) }
+            ShellRead => { emit shellRead(call: c) }
+            ShellWrite => { emit shellWrite(call: c) }
+            ShellDestroy => { emit shellDestroy(call: c) }
+            Todo => { emit todo(call: c) }
+            Web => { emit web(call: c) }
+            Skill => { emit skill(call: c) }
+            Inspect => { emit inspect(call: c) }
+            PluginManage => { emit pluginManage(call: c) }
+            PluginMarket => { emit pluginMarket(call: c) }
+            PlanExit => { emit planExit(call: c) }
+            AgentControl => { emit control(call: c) }
+            Spawn => { emit spawnAgent(call: c) }
+            Program => { emit program(call: c) }
+            Outside => { emit outside(call: c) }
+            Unknown => { emit unknown(call: c) }
+          }
+        }
+      }
+    }
+  }
+
+  // A call the classifier could not read is an unknown one.
+  on Unclassified {
+    require mode is Classifying else reject "not-classifying"
+    mode' = Acting
+    emit unknown(call: none)
+  }
+
+  // Next: back to the running program after a sub-call, else the next turn below the bound.
+  on ToolDone {
+    require mode is Acting else reject "not-acting"
+    if sub {
+      mode' = Program
+      sub' = false
+    } else {
+      if turns < 4 {
+        mode' = Calling
+        turns' = turns + 1
+        decide agent(task: task, turn: turns + 1)
+      } else {
+        mode' = Stopped
+        why' = Bound
+      }
+    }
+  }
+
+  on ToolFailed {
+    require mode is Acting else reject "not-acting"
+    if sub {
+      mode' = Program
+      sub' = false
+    } else {
+      if turns < 4 {
+        mode' = Calling
+        turns' = turns + 1
+        decide agent(task: task, turn: turns + 1)
+      } else {
+        mode' = Stopped
+        why' = Bound
+      }
+    }
+  }
+
+  // C8: the child's task is the subagent call, handed back by the spawn's handler.
+  on Spawned(t) {
+    require mode is Acting else reject "not-acting"
+    if !spawned {
+      spawn detached Child as k -> Start(t: t) on parent terminal -> Stop with grants { "tool.classify", "fs.read", "fs.search", "shell.read", "fs.outside", "tool.unknown", "tool.unlisted", "decision.agent" } budget session cap usd 0.10  // @S6
+      spawned' = true
+    }
+    if turns < 4 {
+      mode' = Calling
+      turns' = turns + 1
+      decide agent(task: task, turn: turns + 1)
+    } else {
+      mode' = Stopped
+      why' = Bound
+    }
+  }
+
+  on ProgramStarted {
+    require mode is Acting && !sub else reject "not-acting"
+    mode' = Program
+    subcalls' = 0
+  }
+
+  // A1: the host reads a program's sub-calls and sends each one. Sub-calls spend no turn.
+  on SubCall(c) {
+    require mode is Program else reject "not-in-program"
+    require subcalls < 2 else reject "program-bound"
+    mode' = Classifying
+    sub' = true
+    subcalls' = subcalls + 1
+    emit classify(call: c)
+  }
+
+  on ProgramEnd {
+    require mode is Program else reject "not-in-program"
+    if turns < 4 {
+      mode' = Calling
+      turns' = turns + 1
+      decide agent(task: task, turn: turns + 1)
+    } else {
+      mode' = Stopped
+      why' = Bound
+    }
+  }
+
+  on Halt {
+    require !(mode is Done) && !(mode is Stopped) else reject "ended"
+    mode' = Stopped
+    why' = Halted
+  }
+
+  decision agent(task: Content, turn: 1..4) -> Content {
+    provider "main"
+    prices "prices/main.json" max input tokens 20000 max tokens 2000 budget session
+    labels { egress:external, read:private }
+    timeout 60s
+    ok(r) -> Answered(r: r.answer, conf: r.conf, margin: r.margin)
+    failed -> NoAnswer()
+  }
+
+  effect classify(call: Content) {
+    kind "tool.classify"
+    labels { read:store }
+    class none
+    retry { attempts 1 }
+    ok(r) -> Classified(cls: r.cls, c: r.call)
+    failed -> Unclassified()
+  }
+  effect read(call: Content) {
+    kind "fs.read"
+    labels { read:repo, exec }
+    class none
+    targets { exec: ["dsh-fs"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect image(call: Content) {
+    kind "fs.image"
+    labels { read:repo, exec }
+    class none
+    targets { exec: ["dsh-fs"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect write(call: Content) {
+    kind "fs.write"
+    labels { write:workspace, exec }
+    class reversible
+    targets { exec: ["dsh-fs"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect search(call: Content) {
+    kind "fs.search"
+    labels { read:repo, exec }
+    class none
+    targets { exec: ["dsh-fs"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect outside(call: Content) {
+    kind "fs.outside"
+    labels { read:repo, exec }
+    class none
+    targets { exec: ["dsh-fs"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect shellRead(call: Content) {
+    kind "shell.read"
+    labels { exec }
+    class none
+    targets { exec: ["dsh-shell"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect shellWrite(call: Content) {
+    kind "shell.write"
+    labels { exec }
+    class reversible
+    targets { exec: ["dsh-shell"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect shellDestroy(call: Content) {
+    kind "shell.destroy"
+    labels { exec }
+    class irreversible
+    targets { exec: ["dsh-shell"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect unknown(call: Content) {
+    kind "tool.unknown"
+    labels { exec }
+    class none
+    targets { exec: ["dsh-shell"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect unlisted(call: Content) {
+    kind "tool.unlisted"
+    labels { exec }
+    class none
+    targets { exec: ["dsh-tool"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect todo(call: Content) {
+    kind "todo.write"
+    labels { exec }
+    class none
+    targets { exec: ["dsh-tool"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect web(call: Content) {
+    kind "web.access"
+    labels { egress:external, exec }
+    class none
+    targets { exec: ["dsh-tool"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect skill(call: Content) {
+    kind "skill.load"
+    labels { exec }
+    class none
+    targets { exec: ["dsh-tool"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect inspect(call: Content) {
+    kind "cordis.inspect"
+    labels { exec }
+    class none
+    targets { exec: ["dsh-tool"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect pluginManage(call: Content) {
+    kind "plugin.manage"
+    labels { exec }
+    class irreversible
+    targets { exec: ["dsh-tool"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect pluginMarket(call: Content) {
+    kind "plugin.market"
+    labels { exec }
+    class none
+    targets { exec: ["dsh-tool"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect planExit(call: Content) {
+    kind "plan.exit"
+    labels { exec }
+    class none
+    targets { exec: ["dsh-tool"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect control(call: Content) {
+    kind "agent.control"
+    labels { exec }
+    class none
+    targets { exec: ["dsh-tool"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect spawnAgent(call: Content) {
+    kind "agent.spawn"
+    labels { exec }
+    class none
+    targets { exec: ["dsh-tool"] }
+    retry { attempts 1 }
+    ok(r) -> Spawned(t: r.call)
+    failed -> ToolFailed()
+  }
+  effect program(call: Content) {
+    kind "ptc.run"
+    labels { exec }
+    class none
+    targets { exec: ["dsh-tool"] }
+    retry { attempts 1 }
+    ok -> ProgramStarted()
+    failed -> ToolFailed()
+  }
+
+  path property calls-bounded: count("decision.agent") <= 4
+  liveness ends: !(mode is Idle) leads to (mode is Done || mode is Stopped) under fair { Answered | NoAnswer, Read, Classified | Unclassified, ToolDone | ToolFailed | Spawned | ProgramStarted, ProgramEnd }
+  step property final-ends: (action == Read && reading == Final) implies (!emits(classify) && !emits(read) && !emits(image) && !emits(write) && !emits(search) && !emits(shellRead) && !emits(shellWrite) && !emits(shellDestroy) && !emits(todo) && !emits(web) && !emits(skill) && !emits(inspect) && !emits(pluginManage) && !emits(pluginMarket) && !emits(planExit) && !emits(control) && !emits(spawnAgent) && !emits(program) && !emits(outside) && !emits(unknown) && !emits(unlisted))
+  step property classify-after-tool: emits(classify) implies ((action == Read && reading == Tool) || action == SubCall)
+  step property read-inside: emits(read) implies (action == Classified && cls == ReadInside)
+  step property image-inside: emits(image) implies (action == Classified && cls == ImageInside)
+  step property write-inside: emits(write) implies (action == Classified && cls == WriteInside)
+  step property search-class: emits(search) implies (action == Classified && cls == Search)
+  step property shell-read-class: emits(shellRead) implies (action == Classified && cls == ShellRead)
+  step property shell-write-class: emits(shellWrite) implies (action == Classified && cls == ShellWrite)
+  step property shell-destroy-class: emits(shellDestroy) implies (action == Classified && cls == ShellDestroy)
+  step property spawn-class: emits(spawnAgent) implies (action == Classified && cls == Spawn)
+  step property program-class: emits(program) implies (action == Classified && cls == Program)
+  step property standard-tools: pre.preset == Standard implies (!emits(pluginMarket) && !emits(program))
+  step property creator-tools: pre.preset == Creator implies !emits(program)
+  step property minimal-tools: pre.preset == Minimal implies (!emits(read) && !emits(write) && !emits(search) && !emits(todo) && !emits(web) && !emits(skill) && !emits(inspect) && !emits(pluginManage) && !emits(pluginMarket) && !emits(planExit) && !emits(control) && !emits(spawnAgent) && !emits(program))
+  step property ptc-direct: (pre.preset == Ptc && !pre.sub && action == Classified) implies (!emits(read) && !emits(image) && !emits(write) && !emits(search) && !emits(shellRead) && !emits(shellWrite) && !emits(shellDestroy) && !emits(todo) && !emits(web) && !emits(skill) && !emits(inspect) && !emits(pluginManage) && !emits(pluginMarket) && !emits(planExit) && !emits(control) && !emits(spawnAgent))
+  step property ptc-program: (pre.preset == Ptc && pre.sub && action == Classified) implies (!emits(pluginManage) && !emits(pluginMarket) && !emits(planExit) && !emits(control) && !emits(spawnAgent) && !emits(program))
+  invariant stopped-has-a-reason: mode is Stopped implies why != None
+  invariant done-is-final: mode is Done implies why == Final
+}
+
+// C6, plan mode: a service machine the policy reads. With no instance, the plan rule is skipped.
+service machine Mode {
+  state {
+    mode : Setting = Act
+  }
+
+  action Plan()
+  action Act()
+
+  on Plan { mode' = Plan }
+  on Act { mode' = Act }
+}
+
+// The per-run cap's instance is the decision's instance (PS18.4), here the session; a child's calls count against it.
+budget session {
+  cap usd 0.25 per run
+}

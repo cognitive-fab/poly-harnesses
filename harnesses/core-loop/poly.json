@@ -1,0 +1,6 @@
+{
+  "poly": "1",
+  "name": "core-loop",
+  "modules": ["src/core_loop.poly", "src/core_loop.policy.poly"],
+  "handlers": ["src/handlers/tools.mjs"]
+}

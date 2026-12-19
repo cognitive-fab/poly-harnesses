@@ -1,0 +1,278 @@
+// H1, Pi (harnesses/pi/SPEC.md), on the core loop (harnesses/core-loop). The session of the core loop, with a
+// classification step between the model's answer and the tool: a certified classifier gives each call one class from a
+// table that is a handler file, so admission binds it by digest (C5, A2). Each class is its own effect kind, so every
+// call, the ones the policy denies included, crosses the gate once (C3, C6).
+module pi
+
+// A taint for every body the runtime stores, which a decision over a Content needs (S302).
+audience { clean < secret }
+
+enum Mode { Idle, Calling, Reading, Classifying, Acting, Done, Stopped }
+
+enum Reading { Tool, Final, Abstain, Cutoff }
+
+enum Why { None, Final, Abstained, Bound, NoAnswer, Cutoff, Halted }
+
+enum Class { ReadInside, WriteInside, EditInside, Outside, ShellRead, ShellWrite, ShellDestroy, Unknown }
+
+enum Setting { Act, Plan }
+
+machine Session {
+  state {
+    mode      : Mode    = Idle
+    turns     : 0..4    = 0
+    reprompts : 0..1    = 0
+    why       : Why     = None
+    task      : Content = none
+    reply     : Content = none
+    call      : Content = none
+  }
+
+  terminal mode in { Done, Stopped }
+
+  action Start(t: Content)
+  action Answered(r: Content, conf: Conf, margin: Conf)
+  action NoAnswer()
+  action Read(reading: Reading, c: Content)
+  action Classified(cls: Class)
+  action Unclassified()
+  action ToolDone()
+  action ToolFailed()
+  action Halt()
+
+  on Start(t) {
+    require mode is Idle else reject "not-idle"
+    mode' = Calling
+    turns' = 1
+    task' = t
+    decide agent(task: t, turn: 1)
+  }
+
+  on Answered(r, conf, margin) {
+    require mode is Calling else reject "not-calling"
+    mode' = Reading
+    reply' = r
+  }
+
+  on NoAnswer {
+    require mode is Calling else reject "not-calling"
+    mode' = Stopped
+    why' = NoAnswer
+  }
+
+  // A1: the host reads the answer. A tool call goes to the classifier first.
+  on Read(reading, c) {
+    require mode is Reading else reject "not-reading"
+    if reading == Tool {
+      mode' = Classifying
+      call' = c
+      emit classify(call: c)
+    } else {
+      if reading == Final {
+        mode' = Done
+        why' = Final
+      } else {
+        if reading == Abstain {
+          mode' = Stopped
+          why' = Abstained
+        } else {
+          if reprompts < 1 && turns < 4 {
+            mode' = Calling
+            reprompts' = 1
+            turns' = turns + 1
+            decide agent(task: task, turn: turns + 1)
+          } else {
+            mode' = Stopped
+            why' = Cutoff
+          }
+        }
+      }
+    }
+  }
+
+  // C3: each class is one effect kind. Outside and Unknown are proposed too, to be denied (C6).
+  on Classified(cls) {
+    require mode is Classifying else reject "not-classifying"
+    mode' = Acting
+    match cls {
+      ReadInside => { emit read(call: call) }
+      WriteInside => { emit write(call: call) }
+      EditInside => { emit edit(call: call) }
+      Outside => { emit outside(call: call) }  // @S1
+      ShellRead => { emit shellRead(call: call) }
+      ShellWrite => { emit shellWrite(call: call) }
+      ShellDestroy => { emit shellDestroy(call: call) }
+      Unknown => { emit unknown(call: call) }  // @S2
+    }
+  }
+
+  // A call the classifier could not read is an unknown one.
+  on Unclassified {
+    require mode is Classifying else reject "not-classifying"
+    mode' = Acting
+    emit unknown(call: call)
+  }
+
+  on ToolDone {
+    require mode is Acting else reject "not-acting"
+    if turns < 4 {
+      mode' = Calling
+      turns' = turns + 1
+      decide agent(task: task, turn: turns + 1)
+    } else {
+      mode' = Stopped
+      why' = Bound
+    }
+  }
+
+  on ToolFailed {
+    require mode is Acting else reject "not-acting"
+    if turns < 4 {
+      mode' = Calling
+      turns' = turns + 1
+      decide agent(task: task, turn: turns + 1)
+    } else {
+      mode' = Stopped
+      why' = Bound
+    }
+  }
+
+  on Halt {
+    require !(mode is Done) && !(mode is Stopped) else reject "ended"
+    mode' = Stopped
+    why' = Halted
+  }
+
+  decision agent(task: Content, turn: 1..4) -> Content {
+    provider "main"
+    prices "prices/main.json" max input tokens 20000 max tokens 2000 budget session
+    labels { egress:external, read:private }
+    timeout 60s
+    ok(r) -> Answered(r: r.answer, conf: r.conf, margin: r.margin)
+    failed -> NoAnswer()
+  }
+
+  // C5: the certified classifier reads the call through content.read and answers one class from its table.
+  effect classify(call: Content) {
+    kind "tool.classify"
+    labels { read:store }
+    class none
+    retry { attempts 1 }
+    ok(r) -> Classified(cls: r.cls)
+    failed -> Unclassified()
+  }
+
+  effect read(call: Content) {
+    kind "fs.read"
+    labels { read:repo, exec }
+    class none
+    targets { exec: ["pi-fs"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+
+  effect write(call: Content) {
+    kind "fs.write"
+    labels { write:workspace, exec }
+    class reversible
+    targets { exec: ["pi-fs"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+
+  effect edit(call: Content) {
+    kind "fs.edit"
+    labels { write:workspace, exec }
+    class reversible
+    targets { exec: ["pi-fs"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+
+  // Proposed to be denied (outside-denied): a path outside the workspace still leaves a verdict.
+  effect outside(call: Content) {
+    kind "fs.outside"
+    labels { read:repo, exec }
+    class none
+    targets { exec: ["pi-fs"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+
+  effect shellRead(call: Content) {
+    kind "shell.read"
+    labels { exec }
+    class none
+    targets { exec: ["pi-shell"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+
+  effect shellWrite(call: Content) {
+    kind "shell.write"
+    labels { exec }
+    class reversible
+    targets { exec: ["pi-shell"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+
+  // One attempt, so no retry runs it twice (PS23.4, G1).
+  effect shellDestroy(call: Content) {
+    kind "shell.destroy"
+    labels { exec }
+    class irreversible
+    targets { exec: ["pi-shell"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+
+  // Proposed to be denied (unknown-denied): an unclassified command still leaves a verdict.
+  effect unknown(call: Content) {
+    kind "tool.unknown"
+    labels { exec }
+    class none
+    targets { exec: ["pi-shell"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+
+  path property calls-bounded: count("decision.agent") <= 4
+  liveness ends: !(mode is Idle) leads to (mode is Done || mode is Stopped) under fair { Answered | NoAnswer, Read, Classified | Unclassified, ToolDone | ToolFailed }
+  step property final-ends: (action == Read && reading == Final) implies (!emits(classify) && !emits(read) && !emits(write) && !emits(edit) && !emits(outside) && !emits(shellRead) && !emits(shellWrite) && !emits(shellDestroy) && !emits(unknown))
+  step property classify-after-tool-reading: emits(classify) implies (action == Read && reading == Tool)
+  step property read-inside: emits(read) implies (action == Classified && cls == ReadInside)
+  step property write-inside: emits(write) implies (action == Classified && cls == WriteInside)
+  step property edit-inside: emits(edit) implies (action == Classified && cls == EditInside)
+  step property shell-read-class: emits(shellRead) implies (action == Classified && cls == ShellRead)
+  step property shell-write-class: emits(shellWrite) implies (action == Classified && cls == ShellWrite)
+  step property shell-destroy-class: emits(shellDestroy) implies (action == Classified && cls == ShellDestroy)
+  invariant stopped-has-a-reason: mode is Stopped implies why != None
+  invariant done-is-final: mode is Done implies why == Final
+}
+
+// C7, plan mode: an optional machine the policy reads. With no instance, the plan rule is skipped.
+service machine Mode {
+  state {
+    mode : Setting = Act
+  }
+
+  action Plan()
+  action Act()
+
+  on Plan { mode' = Plan }
+  on Act { mode' = Act }
+}
+
+// The per-run cap's instance is the decision's instance (PS18.4), here the session (H0's finding).
+budget session {
+  cap usd 0.25 per run
+}

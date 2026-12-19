@@ -1,0 +1,6 @@
+{
+  "poly": "1",
+  "name": "dsh",
+  "modules": ["src/dsh.poly", "src/dsh.policy.poly"],
+  "handlers": ["src/handlers/classify.mjs", "src/handlers/tools.mjs"]
+}

@@ -1,0 +1,78 @@
+// The policy of dsh's trust scope (SPEC C7). The kinds the machine emits for an outside path, an unknown tool and a tool
+// the preset does not offer are denied; in plan mode no write runs; writes, changing commands, plugin installs, web
+// access and leaving plan mode wait for a person's signed approval. A person signs this policy before admission (S194).
+// A v1.8 policy reads no payload field, so it decides by the kind the classifier chose (A2, G2).
+module dsh_policy
+
+policy dsh {
+  scope "dsh"
+  obligation outside-denied "A file tool on a path outside the workspace is denied." rule {
+    when proposal.kind == "effect" && effect.kind == "fs.outside"
+    require false else deny  // @S3
+    on unknown deny
+  }
+  obligation unknown-denied "A tool the registry does not know, or a call the classifier could not read, is denied." rule {
+    when proposal.kind == "effect" && effect.kind == "tool.unknown"
+    require false else deny
+    on unknown deny
+  }
+  obligation unlisted-denied "A registered tool the preset does not offer is denied." rule {
+    when proposal.kind == "effect" && effect.kind == "tool.unlisted"
+    require false else deny
+    on unknown deny
+  }
+  obligation plan-mode-read-only "In plan mode no write, changing command or plugin install runs." rule {
+    when proposal.kind == "effect" && effect.kind in { "fs.write", "shell.write", "shell.destroy", "plugin.manage" } && machine("dsh.Mode").mode == Plan
+    require false else deny  // @S5
+    on unknown skip
+  }
+  obligation plan-exit-outside-plan "Leaving plan mode outside plan mode is denied." rule {
+    when proposal.kind == "effect" && effect.kind == "plan.exit" && machine("dsh.Mode").mode == Act
+    require false else deny
+    on unknown deny
+  }
+  obligation writes-escalate "A write, an edit or a patch waits for a person's approval." rule {
+    when proposal.kind == "effect" && effect.kind == "fs.write"
+    require false else escalate  // @writes
+    on unknown escalate
+  }
+  obligation shell-escalates "A command that changes or destroys waits for a person's approval." rule {
+    when proposal.kind == "effect" && effect.kind in { "shell.write", "shell.destroy" }
+    require false else escalate
+    on unknown escalate
+  }
+  obligation plugins-escalate "A plugin install or removal waits for a person's approval." rule {
+    when proposal.kind == "effect" && effect.kind == "plugin.manage"
+    require false else escalate
+    on unknown escalate
+  }
+  obligation web-escalates "A web search or fetch waits for a person's approval: it is the way out for what was read." rule {
+    when proposal.kind == "effect" && effect.kind == "web.access"
+    require false else escalate
+    on unknown escalate
+  }
+  obligation plan-exit-escalates "Leaving plan mode waits for a person who reviews the plan." rule {
+    when proposal.kind == "effect" && effect.kind == "plan.exit"
+    require false else escalate
+    on unknown escalate
+  }
+  obligation irreversible-escalates "An irreversible effect waits for a person's approval." rule {
+    when proposal.kind == "effect" && effect.class == "irreversible"
+    require false else escalate
+    on unknown escalate
+  }
+  obligation model-calls "A model call is gated: it names the decision that carries the task to a provider." rule {
+    when proposal.kind == "effect" && effect.kind == "decision.agent"
+    require proposal.kind == "effect" else deny
+    on unknown deny
+  }
+  obligation allow-the-rest "Every other effect is allowed." rule {
+    when proposal.kind == "effect"
+    require proposal.kind == "effect" else deny
+    on unknown deny
+  }
+  never no-outside-file "No file tool on a path outside the workspace is allowed.": allow when proposal.kind == "effect" && effect.kind == "fs.outside"
+  never no-unknown-tool "No unknown tool is allowed.": allow when proposal.kind == "effect" && effect.kind == "tool.unknown"
+  never no-unlisted-tool "No tool the preset does not offer is allowed.": allow when proposal.kind == "effect" && effect.kind == "tool.unlisted"
+  never no-plan-write "In plan mode, no write, changing command or plugin install is allowed.": allow when proposal.kind == "effect" && effect.kind in { "fs.write", "shell.write", "shell.destroy", "plugin.manage" } && machine("dsh.Mode").mode == Plan
+}

@@ -1,0 +1,53 @@
+// The policy of Pi's trust scope (SPEC C6). Reads inside the workspace and the table's read-only commands run; writes,
+// edits and commands that change or destroy wait for a person's signed approval (PT12.5); a path outside the workspace
+// and an unknown command are denied; in plan mode nothing writes. A person signs this policy before admission (S194):
+// only a signed change can let writes run without asking. That writes run only after an approval is tested, not proved
+// (A4, G3). A v1.7 policy reads no payload field, so it decides by the kind the classifier chose (A2, G2).
+module pi_policy
+
+policy pi {
+  scope "pi"
+  obligation outside-denied "A file tool on a path outside the workspace is denied." rule {
+    when proposal.kind == "effect" && effect.kind == "fs.outside"
+    require false else deny  // @S3
+    on unknown deny
+  }
+  obligation unknown-denied "A command the table does not know, or a call the classifier could not read, is denied." rule {
+    when proposal.kind == "effect" && effect.kind == "tool.unknown"
+    require false else deny
+    on unknown deny
+  }
+  obligation plan-mode-read-only "In plan mode no write, edit or changing command runs." rule {
+    when proposal.kind == "effect" && effect.kind in { "fs.write", "fs.edit", "shell.write", "shell.destroy" } && machine("pi.Mode").mode == Plan
+    require false else deny
+    on unknown skip
+  }
+  obligation writes-escalate "A write or an edit waits for a person's approval." rule {
+    when proposal.kind == "effect" && effect.kind in { "fs.write", "fs.edit" }
+    require false else escalate  // @writes
+    on unknown escalate
+  }
+  obligation bash-escalates "A command that changes or destroys waits for a person's approval." rule {
+    when proposal.kind == "effect" && effect.kind in { "shell.write", "shell.destroy" }
+    require false else escalate
+    on unknown escalate
+  }
+  obligation irreversible-escalates "An irreversible effect waits for a person's approval." rule {
+    when proposal.kind == "effect" && effect.class == "irreversible"
+    require false else escalate
+    on unknown escalate
+  }
+  obligation model-calls "A model call is gated: it names the decision that carries the task to a provider." rule {
+    when proposal.kind == "effect" && effect.kind == "decision.agent"
+    require proposal.kind == "effect" else deny
+    on unknown deny
+  }
+  obligation allow-the-rest "Every other effect is allowed: the classifier, reads inside, read-only commands." rule {
+    when proposal.kind == "effect"
+    require proposal.kind == "effect" else deny
+    on unknown deny
+  }
+  never no-outside-file "No file tool on a path outside the workspace is allowed.": allow when proposal.kind == "effect" && effect.kind == "fs.outside"
+  never no-unknown-command "No unclassified command is allowed.": allow when proposal.kind == "effect" && effect.kind == "tool.unknown"
+  never plan-mode-no-write "In plan mode, no write, edit or changing command is allowed.": allow when proposal.kind == "effect" && effect.kind in { "fs.write", "fs.edit", "shell.write", "shell.destroy" } && machine("pi.Mode").mode == Plan
+}

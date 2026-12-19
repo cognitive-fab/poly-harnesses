@@ -1,0 +1,5 @@
+node_modules/
+# what poly check and poly admit write beside the sources
+.poly/
+*.env
+.env
