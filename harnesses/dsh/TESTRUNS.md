@@ -174,3 +174,67 @@ pi's amendment W2 copied dsh's shell rule into pi's own table; dsh's code and te
 | duration | 23 min 25 s |
 
 T28d failed 0 of 5,000, 0 of 1,000 and 0 of 1,000 cases, seed `20261219`.
+
+## W3, step b: the tests, before the code
+
+Amendment W3 (SPEC, "Amendment W3") was committed alone in `88ebfca`. A separate test writer, an agent on the same model (Claude Opus 5.5), was given W3's text, with W2.3's table and T28d's values that W3 refers to, and told not to read the code. It wrote `test/w3.test.mjs`, 31 tests for T29:
+
+- 2 for T29a (the `Unknown` and the `ShellRead` examples);
+- 27 for T29b: one that the table has 25 programs, one that `SIGNATURES` has exactly those, and one for each program;
+- 2 for T29c (the 1,000 generated `find` argvs, and the 1,000 with one of W3.4's nine words added).
+
+`find`'s row and each program's class are copied into the test file from the SPEC. From the code, it imports only `commandClass`, `commandClassIn`, `SIGNATURES` and `render`, through a namespace import, so the file loads before the code has the new exports. The same writer added W3's cases to the Rattle spike's corpus (see the spike's RUNS.md). The tests are committed before `src/handlers/table.mjs` is changed.
+
+The classifier tests then ran once, alone, at 08:10 (Pacific) on 2026-12-20:
+
+```
+node --no-warnings --test harnesses/dsh/test/classifier.test.mjs harnesses/dsh/test/w1.test.mjs harnesses/dsh/test/w2.test.mjs harnesses/dsh/test/w3.test.mjs
+```
+
+| | Count |
+|---|---|
+| tests | 173 |
+| pass | 148 |
+| fail | 25 |
+| cancelled, skipped, todo | 0 |
+| duration | 1.9 s |
+
+- **The 25 that fail** are T29b's per-program tests. Each fails with "W3.3: src/handlers/table.mjs does not export the function commandClassIn".
+- **The 148 that pass** are the 142 of W2's step c, and 6 of T29: both of T29a, T29b's two table checks, and both of T29c (0 of 1,000 and 0 of 1,000 cases failed, seed `20261219`).
+- **Why T29a and T29c pass before the code.** W3 changes no command's class (W3.5).
+
+## W3, step c: the code, the classifier tests passing
+
+`src/handlers/table.mjs` now has `find`'s row in `SIGNATURES` (option words `whole`, operands `FILE* first`), and `commandClassIn(signatures, text)`; `commandClass` is it on `SIGNATURES`. `FIND_PRIMARIES` and `readFind` are gone: a class comes from a row alone (W3.3). No test was changed: `test/` is as committed in step b (`d23c1a7`).
+
+Before the tests, the old and the new `table.mjs` were run side by side on 1,407,723 commands: the corpus's 30,892 bash texts, and every `find` command of up to 4 words over 34 edge words (`-delete`, `-exec`, `-name`, `-newer`, `/etc`, `..`, `{}`, `;` and others). They gave the same class for every one. So `find`'s behaviour does not change (W3.5).
+
+The classifier tests then ran once, alone, at 08:12 (Pacific) on 2026-12-20, with the command of step b:
+
+| | Count |
+|---|---|
+| tests | 173 |
+| pass | 173 |
+| fail | 0 |
+| cancelled, skipped, todo | 0 |
+| duration | 1.5 s |
+
+T28d, seed `20261219`: 0 of 5,000, 0 of 1,000 and 0 of 1,000 cases failed. T29c: 0 of 1,000 and 0 of 1,000.
+
+## W3, step c: the full runs
+
+Then this harness's full tests ran once, alone, from 08:15:57 to 08:29:11 (Pacific) on 2026-12-20:
+
+```
+node --no-warnings --test "harnesses/dsh/test/*.test.mjs"
+```
+
+| | Count |
+|---|---|
+| tests | 390 |
+| pass | 390 |
+| fail | 0 |
+| cancelled, skipped, todo | 0 |
+| duration | 13 min 14 s |
+
+The 390 are the 359 of W2's full run and the 31 of `w3.test.mjs`. T28d failed 0 of 5,000, 0 of 1,000 and 0 of 1,000 cases, and T29c 0 of 1,000 and 0 of 1,000, seed `20261219`. pi's full tests ran after this run ended, not beside it.

@@ -154,6 +154,66 @@ node --no-warnings --test "harnesses/pi/test/*.test.mjs"
 
 The 182 are the 77 of W1's full run and the 105 of `w2.test.mjs`. dsh's full tests ran after this run ended, not beside it.
 
+## W3, step b: the tests, before the code
+
+Amendment W3 (SPEC, "Amendment W3") was committed alone in `88ebfca`. A separate test writer, an agent on the same model (Claude Opus 5.5), was given W3's text, with dsh's W2.3 table and T28d's values, which W3.6 and W2.6 say are Pi's, and told not to read the code. It wrote `test/w3.test.mjs`, 31 tests for T23:
+
+- 2 for T23a (the `Unknown` and the `ShellRead` examples);
+- 27 for T23b: one that the table has 25 programs, one that `SIGNATURES` has exactly those, and one for each program;
+- 2 for T23c (the 1,000 generated `find` argvs, and the 1,000 with one of W3.4's nine words added).
+
+`find`'s row and each program's class are copied into the test file from the SPEC. From the code, it imports only `commandClass`, `commandClassIn`, `SIGNATURES` and `render`, through a namespace import, so the file loads before the code has the new exports. The same writer added T23's cases to the Rattle spike's corpus (see the spike's RUNS.md). The tests are committed before `src/handlers/table.mjs` is changed.
+
+The classifier tests then ran once, alone, at 08:10 (Pacific) on 2026-12-20:
+
+```
+node --no-warnings --test harnesses/pi/test/w1.test.mjs harnesses/pi/test/w2.test.mjs harnesses/pi/test/w3.test.mjs
+```
+
+| | Count |
+|---|---|
+| tests | 165 |
+| pass | 140 |
+| fail | 25 |
+| cancelled, skipped, todo | 0 |
+| duration | 1.2 s |
+
+- **The 25 that fail** are T23b's per-program tests. Each fails with "W3.3: src/handlers/table.mjs does not export the function commandClassIn".
+- **The 148 that pass** are the 134 of W2's step c, and 6 of T23: both of T23a, T23b's two table checks, and both of T23c (0 of 1,000 and 0 of 1,000 cases failed, seed `20261219`).
+- **Why T23a and T23c pass before the code.** W3 changes no command's class (W3.5).
+
+## W3, step c: the code, the classifier tests passing
+
+`src/handlers/table.mjs` has the same change as dsh's: `find`'s row in `SIGNATURES`, `commandClassIn`, and no `find` rule outside the table. No test was changed: `test/` is as committed in step b (`d23c1a7`). The old and the new table gave the same class for all 1,407,723 commands of dsh's check (see dsh's TESTRUNS.md), run on pi's table too.
+
+The classifier tests then ran once, alone, at 08:12 (Pacific) on 2026-12-20, with the command of step b:
+
+| | Count |
+|---|---|
+| tests | 165 |
+| pass | 165 |
+| fail | 0 |
+| cancelled, skipped, todo | 0 |
+| duration | 1.4 s |
+
+## W3, step c: the full run
+
+Then this harness's full tests ran once, alone, after dsh's full run ended, from 08:29:11 to 08:35:24 (Pacific) on 2026-12-20:
+
+```
+node --no-warnings --test "harnesses/pi/test/*.test.mjs"
+```
+
+| | Count |
+|---|---|
+| tests | 213 |
+| pass | 213 |
+| fail | 0 |
+| cancelled, skipped, todo | 0 |
+| duration | 6 min 12 s |
+
+The 213 are the 182 of W2's full run and the 31 of `w3.test.mjs`. T22d passed on its 5,000, 1,000 and 1,000 cases, seed `20261219`, and T23c failed 0 of 1,000 and 0 of 1,000.
+
 ## Glossary
 
 | Term | Meaning |

@@ -7,8 +7,8 @@ Agent harnesses written in poly. A harness is the program around a model that ru
 | Harness | What it is | States explored | Properties proved | Tests on poly v1.8.0 |
 |---|---|---|---|---|
 | [core-loop](harnesses/core-loop) | The smallest loop: a model call, one tool, a turn bound and a budget. | 858 | 7 | 24 of 24 pass |
-| [pi](harnesses/pi) | A rebuild of Pi, a minimal coding agent: four tools and a certified classifier for them. | 6,612 | 15 | 182 of 182 pass |
-| [dsh](harnesses/dsh) | A rebuild of DeepSeek Harness: four presets, a plugin registry, plan mode and subagents. | 3,218 | 33 | 359 of 359 pass |
+| [pi](harnesses/pi) | A rebuild of Pi, a minimal coding agent: four tools and a certified classifier for them. | 6,612 | 15 | 213 of 213 pass |
+| [dsh](harnesses/dsh) | A rebuild of DeepSeek Harness: four presets, a plugin registry, plan mode and subagents. | 3,218 | 33 | 390 of 390 pass |
 
 The numbers come from each harness's README:
 

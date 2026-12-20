@@ -488,6 +488,108 @@ The tests import `commandClass`, `classOf`, `words` and `render` from `src/handl
 
 A further 1,000 cases from the same generator each put one character of the outside list (W2.1) into one word of the rendered text, and check that `commandClass` gives `Unknown` and `words` gives `null`. A further 1,000 each put one option that the program's signature does not list as a new word right after the program's word or words, and check `Unknown`: for `find`, one of `-delete` and `-exec`; for every other program, one of `-I`, `-z`, `--pre=x` and `--output=x`.
 
+## Amendment W3: find gets a row, and a class comes from its row alone (2026-12-20, before the code)
+
+Made after W2, as dsh's W3, which Pi takes word for word (W3.6). The tests above are unchanged, those of W2 (T22) included; T23 is added.
+
+**Why.** W2.3 gives `find` a row that holds only its class, and W2.4 reads "every program but `find`" by one rule and `find` by another. A proof that "a `ShellRead` command is a read program's" then has to treat `find` apart. W3 gives `find` a full row in the same table, read by the same rule as every other program, so that the class of a command comes from its program's row and from nothing else.
+
+### W3.1 Two additions to a row
+
+**Option words.** Each row says how its options are written:
+
+- `GNU`: as W2.4 says, short options in clusters after one `-`, long options after `--`. Every program of W2.3 but `find` is `GNU`, and its row is otherwise unchanged.
+- `whole`: each option is one whole word that starts with one `-`. Such options are listed in the long columns, each with its one dash. A row with `whole` option words has no short options, so no clusters, and no option takes its value after `=`.
+
+**The operand pattern `FILE* first`.** Any number of FILE operands, all before the first option.
+
+`find`'s row:
+
+| Program | Class | Option words | Short flags | Short options with a value | Long flags | Long options with a value | Operands |
+|---|---|---|---|---|---|---|---|
+| `find` | ShellRead | `whole` | | | `-print -empty` | `-name` TEXT, `-iname` TEXT, `-path` TEXT, `-type` TEXT, `-maxdepth` NUM, `-mindepth` NUM, `-newer` FILE | `FILE* first` |
+
+It takes the place of W2.3's row for `find` and of its paragraph "**find.** `find`'s words are …". The options are the primaries that paragraph listed, with the same kinds.
+
+### W3.2 The reading, for every program
+
+W2.4 now reads every program, `find` included: its first line, "For every program but `find`", becomes "For every program". Its rules change as follows.
+
+1. Rule 1 stands: the word `--` and the word `-` fail the reading.
+2. Rules 2 and 3 (long options after `--`, clusters after one `-`) are for a row whose option words are `GNU`.
+3. **Rule 2w**, for a row whose option words are `whole`: a word that starts with `-` is an option, named by the whole word. If the name is not a long flag or a long option of the row, the reading fails; so `-name=x`, `--name`, `-nam` and `-delete` each fail. An option with a value takes the next word as its value, whatever that word is, and fails if there is none.
+4. Rule 4 stands: any other word is an operand. With the pattern `FILE* first`, an operand that comes after an option fails the reading. A word an option takes as its value is not an operand.
+5. Rule 5 gains a case: `FILE* first`, each operand is a FILE.
+
+### W3.3 The class comes from the row
+
+W2.2's rule 5 stands: the class is the class in the program's row. W3 adds: no rule gives a class by a program's name. The code has one table, and the class rule reads a class only from a row of it.
+
+So that the tests can check this, `src/handlers/table.mjs` exports:
+
+- `SIGNATURES`: an object from each program's name (`'ls'`, `'git status'`, `'find'`, …) to its row. Each row has a field `cls`, its class, as a string.
+- `commandClassIn(signatures, text)`: W2.2's class rule with W3, reading programs and rows from the object `signatures` that is given, which has the shape of `SIGNATURES`. `commandClass(text)` is `commandClassIn(SIGNATURES, text)`.
+
+### W3.4 find's writing and running options
+
+`-exec`, `-execdir`, `-ok`, `-okdir`, `-delete`, `-fprint`, `-fprint0`, `-fprintf` and `-fls` are not in `find`'s row. So by rule 2w the reading fails on each of them, and the command is `Unknown`. This is the rule that makes `git diff --output=x` and `rg --pre=x todo` `Unknown`: an option the row does not list fails the reading. There is no list of refused words, for `find` or for any program.
+
+### W3.5 What W3 changes
+
+**No command changes class.** Rule 2w and `FILE* first` read `find`'s words as W2.3's paragraph did:
+
+- the start points, each a FILE, are the words before the first word that starts with `-`;
+- after that, each word is an option of the row or an option's value;
+- an option that needs a value and has no word after it fails;
+- any other word fails, an operand after an option included.
+
+This was checked before the code, with a scratch copy of `table.mjs` changed as W3 says (no test changed). The classes before and after W3 were compared on 1,407,723 commands:
+
+- the 30,892 bash texts of the Rattle spike's corpus;
+- every `find` command of up to four words after `find`, over 34 words that sit on the edges. The words are `.`, `src`, `../x`, `/etc`, `x`, `5`, `-`, `--`, the nine primaries, `-name=x`, `--name`, `-nam`, `-print=x`, `-em`, the nine words of W3.4, `-x`, `-pe` and `-n`.
+
+No command differed, in dsh's table or in Pi's.
+
+The tests of W2 keep all their cases. T22d's generator still puts `-delete` or `-exec` right after `find`, and both are still `Unknown`.
+
+### T23
+
+The tests import `commandClass`, `commandClassIn`, `SIGNATURES` and `render` from `src/handlers/table.mjs`. They need no session. `find`'s row must be copied from W3.1 into the test file, not imported from the code.
+
+**T23a, find by example.** Each command below has the class given.
+
+- `Unknown`:
+  - `find . -exec`; `find . -execdir x`; `find . -ok x`; `find . -okdir x`;
+  - `find . -delete`; `find . -fprint out`; `find . -fprint0 out`; `find . -fprintf out x`; `find . -fls out`;
+  - `find . -name=x`; `find . --name x`; `find . -nam x`; `find . -print=x`;
+  - `find -name x .`; `find . -name x src`; `find . -name`; `find . -maxdepth x`;
+  - `find /etc -name x`; `find . -newer ../x`; `find . -`; `find . --`.
+- `ShellRead`:
+  - `find`; `find .`; `find . src`; `find . -name x`; `find -name x`;
+  - `find . -name -x` (the value of `-name` may start with `-`);
+  - `find . -newer notes.txt -type f`; `find . -print -empty`; `find . -maxdepth 2 -mindepth 1`; `find src -iname a.txt -path x`.
+
+**T23b, the class comes from the row.** The test picks one command for each program of the table (W2.3, with W3.1's row for `find`), made from the program's own row: the program's words, with what its operand pattern needs and no more. For example, `ls`, `grep x`, `npm run x`, `npm test` and `find .`. Then, for each program `P` and its command `c`:
+
+1. `commandClass(c)` is `P`'s class in W2.3.
+2. For each of `ShellRead`, `ShellWrite` and `ShellDestroy`, take a copy of `SIGNATURES` in which `P`'s row is a copy with that `cls`. `commandClassIn` of the copy and `c` is that class.
+3. Take a copy of `SIGNATURES` without `P`'s row. `commandClassIn` of the copy and `c` is `Unknown`.
+4. After all of these, `SIGNATURES` is unchanged: `commandClass(c)` is still `P`'s class.
+
+**T23c, find, generated.** The pseudo-random function mulberry32, with the seed `20261219`, makes 1,000 `find` argvs from `find`'s row. The test reports the seed and the count (`t.diagnostic`). Each argv is:
+
+- zero to three start points;
+- then zero to four options of the row, each with its value if it takes one.
+
+A FILE value is drawn from T22d's inside and outside paths, a NUM value from T22d's numbers and non-numbers, and a TEXT value from T22d's texts. The test computes the expected class from the argv: `Unknown` if any FILE value is outside or any NUM value is not digits, and `ShellRead` otherwise. It checks that `commandClass(render(argv))` is that class.
+
+A further 1,000 cases from the same generator each add one of the nine words of W3.4, either right after the start points or at the end, and check `Unknown`. Where it goes is drawn from the generator.
+
+### W3.6 What differs from dsh's W3
+
+- **The same.** W3.1 to W3.5 are dsh's W3, word for word. Pi's table has the same programs in the same classes as dsh's, and `find` gets the same row.
+- **D1's list of `find` words.** C5's D1 named `-exec`, `-execdir`, `-ok`, `-okdir`, `-delete`, `-fprint`, `-fprint0`, `-fprintf` and `-fls` as words that make `find` `Unknown`. W2 already took the place of that list (W2.2). Under W3 the same nine words are `Unknown` by rule 2w, as options `find`'s row does not list (W3.4), and not by a list.
+
 ## Glossary
 
 | Term | Meaning |
@@ -508,5 +610,7 @@ A further 1,000 cases from the same generator each put one character of the outs
 | **Signed rule** | A rule of a policy that a person signed; only such a rule can let writes run without asking. |
 | **Workspace** | The folder the file tools may touch. |
 | **Workspace transport** | The test host's stand-in for the container: an in-memory workspace. |
+| **Option words** | How a row writes its options: `GNU` (clusters after one `-`, long options after `--`) or `whole` (each option one whole word after one `-`) (W3.1). |
+| **Row** | One program's line of the table: its class and its signature (W2.3, W3.1). The class of a command comes from its program's row alone (W3.3). |
 | **Signature** | A program's options, the kind of each option's value (FILE, NUM, TEXT) and the pattern of its operands (W2.3). |
 | **words, render** | `words(text)` splits a text of the accepted language into its argv; `render(argv)` joins an argv with single spaces. Each undoes the other (W2.1). |

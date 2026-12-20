@@ -10,12 +10,12 @@ It is built on the core loop (`harnesses/core-loop`): the same session, turn bou
 |---|---|
 | `src/pi.poly` | The machine `Session` (the loop with its classification step), the optional machine `Mode` (plan mode), the decision, the classifier effect, eight tool effects, the budget. |
 | `src/pi.policy.poly` | The policy of the scope `pi`: outside paths and unknown commands denied, writes and changing commands escalated, nothing written in plan mode. |
-| `src/handlers/table.mjs` | The classifier table: the workspace path rule, the bash command classes, and dsh's W2 grammar (`words`, `render`, a signature per program). A certified handler file, so admission binds it by digest. |
+| `src/handlers/table.mjs` | The classifier table: the workspace path rule, the bash command classes, and dsh's W2 grammar (`words`, `render`, a signature per program; since W3, `find` has one too, and a class comes from a row alone). A certified handler file, so admission binds it by digest. |
 | `src/handlers/classify.mjs` | The classifier: reads a call and gives its class. |
 | `src/handlers/tools.mjs` | The tool handlers: each runs its one declared command (`pi-fs` or `pi-shell`). |
 | `src/prompt/system.md` | The system prompt: under 4,000 characters, with one line per tool. |
 | `host/harness.mjs` | The test host: `poly check`, admission with keys made for the run, the answer reader, an in-memory workspace in place of the container. |
-| `test/` | 182 tests, as `node --test` counts them. |
+| `test/` | 213 tests, as `node --test` counts them. |
 
 ## The gate's rules
 

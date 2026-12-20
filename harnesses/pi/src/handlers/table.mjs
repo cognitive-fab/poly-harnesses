@@ -1,4 +1,4 @@
-// The classifier table (SPEC C5, W2: the grammar and signatures of dsh's W2, word for word). A handler file, so admission hashes it into the certificate and the runtime refuses a
+// The classifier table (SPEC C5, W2 and W3: the grammar and signatures of dsh's W2 and W3, word for word). A handler file, so admission hashes it into the certificate and the runtime refuses a
 // changed copy (PT6.5, S142): the table is part of the checked build. The machine proves what follows from each class;
 // that the class is right is this table's (assumption A2, gap G2).
 
@@ -35,10 +35,11 @@ export function render(argv) {
 }
 
 /**
- * One signature (W2.3). `shortValued` and `longValued` list `[name, kind, pattern]`: kind is FILE, NUM or TEXT, and
- * `pattern` is true for an option marked (p). A flag has the kind null.
+ * One row (W2.3, W3.1). `shortValued` and `longValued` list `[name, kind, pattern]`: kind is FILE, NUM or TEXT, and
+ * `pattern` is true for an option marked (p). A flag has the kind null. `optionWords` is 'GNU' (clusters after one `-`,
+ * long options after `--`) or 'whole' (each option one whole word after one `-`, listed with the long ones).
  */
-function signature(cls, shortFlags, shortValued, longFlags, longValued, operands) {
+function signature(cls, shortFlags, shortValued, longFlags, longValued, operands, optionWords = 'GNU') {
   const short = {};
   const long = {};
   const pattern = [];
@@ -52,13 +53,13 @@ function signature(cls, shortFlags, shortValued, longFlags, longValued, operands
     long[name] = kind;
     if (p) pattern.push(name);
   }
-  return { cls, short, long, pattern, operands };
+  return { cls, optionWords, short, long, pattern, operands };
 }
 
 const HEAD = [[['n', 'NUM'], ['c', 'NUM']], '--quiet --verbose', [['--lines', 'NUM'], ['--bytes', 'NUM']]];
 const NO_DIFF_PROGRAM = '--no-ext-diff --no-textconv';
 
-/** W2.3: the signature of each program of the table, by its name (with the second word for git and npm). */
+/** W2.3 and W3.1: the row of each program of the table, by its name (with the second word for git and npm). */
 export const SIGNATURES = {
   ls: signature('ShellRead', 'a A l h R r t S d 1 F', [], '--all --almost-all --human-readable --recursive --reverse', [], 'FILE*'),
   cat: signature('ShellRead', 'n b s A E T v', [], '', [], 'FILE*'),
@@ -73,7 +74,9 @@ export const SIGNATURES = {
   rg: signature('ShellRead', 'i v n c l w x F s S H N',
     [['e', 'TEXT', true], ['f', 'FILE', true], ['g', 'TEXT'], ['t', 'TEXT'], ['T', 'TEXT'], ['m', 'NUM'], ['A', 'NUM'], ['B', 'NUM'], ['C', 'NUM']],
     '--hidden --ignore-case --fixed-strings --count --files-with-matches', [['--glob', 'TEXT'], ['--type', 'TEXT']], 'TEXT FILE*'),
-  find: { cls: 'ShellRead', find: true },
+  find: signature('ShellRead', '', [], '-print -empty',
+    [['-name', 'TEXT'], ['-iname', 'TEXT'], ['-path', 'TEXT'], ['-type', 'TEXT'], ['-maxdepth', 'NUM'], ['-mindepth', 'NUM'], ['-newer', 'FILE']],
+    'FILE* first', 'whole'),
   'git status': signature('ShellRead', 's b', [], '--short --branch --porcelain', [], 'FILE*'),
   'git diff': signature('ShellRead', 'w', [], `--stat --name-only --name-status --cached --staged --no-color ${NO_DIFF_PROGRAM}`, [], 'FILE*'),
   'git log': signature('ShellRead', 'p', [['n', 'NUM']], `--oneline --stat --graph --all --decorate --name-only ${NO_DIFF_PROGRAM}`,
@@ -94,20 +97,25 @@ export const SIGNATURES = {
   'git clean': signature('ShellDestroy', 'f d n x X q', [['e', 'TEXT']], '--force --dry-run --quiet', [], 'FILE*'),
 };
 
-/** W2.3: find's primaries, whole words, with the kind of the value each takes (null for a flag). */
-const FIND_PRIMARIES = {
-  '-name': 'TEXT', '-iname': 'TEXT', '-path': 'TEXT', '-type': 'TEXT', '-maxdepth': 'NUM', '-mindepth': 'NUM', '-newer': 'FILE',
-  '-print': null, '-empty': null,
-};
-
-/** W2.4: read the words after a program against its signature. The values as `[kind, value]`, or null if the reading fails. */
+/** W2.4 and W3.2: read the words after a program against its row. The values as `[kind, value]`, or null if the reading fails. */
 function readWords(sig, args) {
   const values = [];
   const operands = [];
   let patternGiven = false;
+  let optionSeen = false;
   for (let i = 0; i < args.length; i++) {
     const w = args[i];
     if (w === '--' || w === '-') return null;
+    if (w.startsWith('-')) optionSeen = true;
+    if (sig.optionWords === 'whole' && w.startsWith('-')) {
+      if (!Object.hasOwn(sig.long, w)) return null;
+      const kind = sig.long[w];
+      if (kind === null) continue;
+      if (i + 1 >= args.length) return null;
+      values.push([kind, args[++i]]);
+      if (sig.pattern.includes(w)) patternGiven = true;
+      continue;
+    }
     if (w.startsWith('--')) {
       const eq = w.indexOf('=');
       const name = eq < 0 ? w : w.slice(0, eq);
@@ -141,6 +149,7 @@ function readWords(sig, args) {
       }
       continue;
     }
+    if (sig.operands === 'FILE* first' && optionSeen) return null;
     operands.push(w);
   }
   if (sig.operands === 'none') {
@@ -158,32 +167,19 @@ function readWords(sig, args) {
   return values;
 }
 
-/** W2.3: read find's words: start points, each a FILE, then whole-word primaries with their values. */
-function readFind(args) {
-  const values = [];
-  let i = 0;
-  for (; i < args.length && !args[i].startsWith('-'); i++) values.push(['FILE', args[i]]);
-  for (; i < args.length; i++) {
-    const w = args[i];
-    if (!Object.hasOwn(FIND_PRIMARIES, w)) return null;
-    const kind = FIND_PRIMARIES[w];
-    if (kind === null) continue;
-    if (i + 1 >= args.length) return null;
-    values.push([kind, args[++i]]);
-  }
-  return values;
-}
-
-/** The class of a bash command (W2.2): read on words(text), with the path rule wherever a signature says FILE. */
-export function commandClass(command) {
+/**
+ * The class of a bash command (W2.2, W3.3) against the rows `signatures`: read on words(text), with the path rule wherever
+ * a row says FILE. The class is the row's `cls`; no class comes from anywhere else.
+ */
+export function commandClassIn(signatures, command) {
   const argv = words(command);
   if (argv === null) return 'Unknown';
   const two = argv[0] === 'git' || argv[0] === 'npm';
   const program = two ? `${argv[0]} ${argv[1] ?? ''}` : argv[0];
-  if (!Object.hasOwn(SIGNATURES, program)) return 'Unknown';
-  const sig = SIGNATURES[program];
+  if (!Object.hasOwn(signatures, program)) return 'Unknown';
+  const sig = signatures[program];
   const args = argv.slice(two ? 2 : 1);
-  const values = sig.find ? readFind(args) : readWords(sig, args);
+  const values = readWords(sig, args);
   if (values === null) return 'Unknown';
   for (const [kind, value] of values) {
     if (kind === 'FILE' && !inside(value)) return 'Unknown';
@@ -191,6 +187,9 @@ export function commandClass(command) {
   }
   return sig.cls;
 }
+
+/** The class of a bash command (W2.2), against the table's own rows. */
+export const commandClass = (command) => commandClassIn(SIGNATURES, command);
 
 /** The class of a call, a JSON text (C5). Anything that is not such a call is Unknown. */
 export function classOf(text) {

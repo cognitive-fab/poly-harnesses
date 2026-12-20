@@ -27,7 +27,7 @@ It models eight parts of dsh:
 | `src/prices/main.json` | Placeholder prices, the same as Pi's. |
 | `src/prompt/system.md` | The system prompt, under 4,000 characters. |
 | `host/harness.mjs` | The test host: `poly check`, admission with keys made for the run, the answer reader, program sub-calls, an in-memory workspace in place of the container. |
-| `test/` | Five files, by separate writers: three from the SPEC, `w1.test.mjs` from amendment W1 and `w2.test.mjs` from W2. 359 tests, as `node --test` counts them. |
+| `test/` | Six files, by separate writers: three from the SPEC, and `w1.test.mjs`, `w2.test.mjs` and `w3.test.mjs` from amendments W1 to W3. 390 tests, as `node --test` counts them. |
 
 ## The gate's rules
 
@@ -81,7 +81,9 @@ The tests show at run time what the check does not prove: every call becomes one
 
 ## The shell classifier: what holds and what does not
 
-The programs and their classes are Pi's. How dsh reads a command is its own, and was changed twice after the harness was done.
+The programs and their classes are Pi's. How dsh reads a command is its own, and was changed three times after the harness was done.
+
+**W3: every program has a row.** W2 still read `find` by a rule of its own. Now `find` has a row like every other program: its tests and values (`-name` text, `-maxdepth` a count, `-newer` a file, ...) and its starting points, which are files. Its options are read by their whole name, as `find` reads them, and an option the row does not list is `Unknown`, so `-exec`, `-delete` and the other writing and running options are refused by the same rule as any unlisted option. The class of a command comes from its program's row alone (T29). No command's class changed: the old and the new code gave the same class for 1,407,723 commands.
 
 **W2: a grammar, not a list.** The classifier accepts only commands of a small language: up to 64 KiB of letters, digits, `_ - . / , : = + @ %` and spaces. Anything else (a quote, a backslash, `$`, `*`, `;`, a tab, a non-ASCII character, ...) is `Unknown` by construction. In that language bash splits on spaces and changes nothing, so `words(text)` is the argv bash builds. Each program has a signature: its options, whether each option's value is a file, a count or plain text, and what its operands are. The words are read against it the way GNU programs read them (`-rf../x` is `-r`, then `-f` with the file `../x`). A command is `ShellRead`, `ShellWrite` or `ShellDestroy` only if every value its signature marks as a file is inside the workspace. A program or an option with no signature is `Unknown`. `render(argv)` writes an argv back as text, and `words(render(a))` is `a`; a seeded property test checks that and the class of 7,000 generated commands (T28).
 

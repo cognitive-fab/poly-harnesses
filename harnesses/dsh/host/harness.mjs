@@ -8,7 +8,7 @@
 // removed when the process exits.
 import { generateKeyPairSync } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -307,6 +307,14 @@ export async function openHarness(name, options = {}) {
     texts.set(d, text);
     return d;
   };
+  // The Rattle spike's E1: with DSH_CLASSIFIER_LOG set to a file, each call text the host hands the session or the
+  // child, which is what the classifier reads, is appended to it as one JSON string a line. Off by default.
+  const CLASSIFIER_LOG = process.env.DSH_CLASSIFIER_LOG;
+  const putCall = async (text) => {
+    if (CLASSIFIER_LOG) appendFileSync(CLASSIFIER_LOG, `${JSON.stringify(text)}
+`);
+    return put(text);
+  };
 
   const id = `session:${name}`;
   const modeId = `${id}:mode`;
@@ -386,13 +394,13 @@ export async function openHarness(name, options = {}) {
     if (s?.mode === 'Reading') {
       const { reading, call } = readAnswer(await latestAnswer(id));
       lastCall = call;
-      await rt.dispatch(id, 'Read', { reading, c: call ? await put(JSON.stringify(call)) : null });
+      await rt.dispatch(id, 'Read', { reading, c: call ? await putCall(JSON.stringify(call)) : null });
       acted = true;
     } else if (s?.mode === 'Program') {
       if (!program) program = { calls: Array.isArray(lastCall?.calls) ? lastCall.calls : [], next: 0 };
       if (program.next < program.calls.length) {
         const sub = program.calls[program.next++];
-        await rt.dispatch(id, 'SubCall', { c: await put(JSON.stringify(sub)) });
+        await rt.dispatch(id, 'SubCall', { c: await putCall(JSON.stringify(sub)) });
       } else {
         program = null;
         await rt.dispatch(id, 'ProgramEnd', {});
@@ -407,7 +415,7 @@ export async function openHarness(name, options = {}) {
       if (call) {
         const text = `${JSON.stringify(call)}\n`;
         childTexts.add(text);
-        d = await put(text);
+        d = await putCall(text);
       }
       await rt.dispatch(cid, 'Read', { reading, c: d });
       acted = true;
