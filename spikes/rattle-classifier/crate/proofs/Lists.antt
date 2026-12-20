@@ -1,0 +1,12 @@
+-- Two laws of `++` that the loops' invariants need: a loop adds one element at the end of what it has built.
+
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, ◌≡◌
+
+pub app_assoc : {A : Type 0} (a b c : List A) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+app_assoc [] _ _ = refl
+app_assoc (x ∷ a) b c = ap (x ∷◌) (app_assoc a b c)
+
+pub app_nil : {A : Type 0} (a : List A) → a ++ [] ≡ a
+app_nil [] = refl
+app_nil (x ∷ a) = ap (x ∷◌) (app_nil a)

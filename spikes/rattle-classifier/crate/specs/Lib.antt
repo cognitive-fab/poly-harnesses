@@ -1,0 +1,739 @@
+-- The statement of dsh_classify (SPEC C3): what each function's contract says, in AnTT. It is written from dsh's SPEC,
+-- amendments W2 and W3 (K12). Each function of src/main.rt is proved to return what its twin here returns.
+--
+-- A text, a path and a word are lists of bytes (natural numbers below 256). A function that a loop computes is
+-- written over a running answer, as the loop keeps it: `f answer []` is the answer, and `f answer (b ∷ rest)` goes on
+-- with the answer after `b`.
+
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb, leb
+from native.List use length
+from std.Bool use Bool, false, true, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+from RattleGenerated.Prelude use None, Option, Some
+from RattleIntegers.Integer use negsuc, pos
+from RattleLanguage.Options use all
+from Rattle.dsh_classify.types use Class, ShellRead, ShellWrite, ShellDestroy, Unknown, Inside, Outside
+pub from Rattle.std.specs.System.Io use Own, all_calls
+from Rattle.std.specs.System.Io use Exchange, bytes_in, bytes_out, is_transfer
+
+-- The kinds of a signature's entries (W2.3). NONE is a name the signature does not have.
+abbrev pub NONE : ℕ
+NONE = 0
+
+abbrev pub FLAG : ℕ
+FLAG = 1
+
+abbrev pub FILE : ℕ
+FILE = 2
+
+abbrev pub NUM : ℕ
+NUM = 3
+
+abbrev pub TEXT : ℕ
+TEXT = 4
+
+-- Whether two byte strings are equal.
+abbrev pub same : List ℕ → List ℕ → Bool
+same [] [] = true
+same [] (_ ∷ _) = false
+same (_ ∷ _) [] = false
+same (x ∷ xs) (y ∷ ys) = eqb x y && same xs ys
+
+-- A list's elements after the first.
+abbrev pub tail : {A : Type 0} → List A → List A
+tail [] = []
+tail (_ ∷ rest) = rest
+
+-- K1. The path rule.
+
+-- `/` (47) and `\` (92) separate a path's segments.
+abbrev pub is_separator : ℕ → Bool
+is_separator b = eqb b 47 || eqb b 92
+
+-- `A` to `Z` (65 to 90) and `a` to `z` (97 to 122).
+abbrev pub is_letter : ℕ → Bool
+is_letter b = (leb 65 b && leb b 90) || (leb 97 b && leb b 122)
+
+-- How far the current segment is `..`: 0 at its start, 1 when it is `.` so far (46 is `.`), 2 when it is `..` so
+-- far, 3 when it is anything else.
+abbrev pub next_segment : ℕ → ℕ → ℕ
+next_segment s b = cond (is_separator b) 0 (cond (eqb b 46) (cond (eqb s 0) 1 (cond (eqb s 1) 2 3)) 3)
+
+-- Whether the segment that a separator ends is exactly `..`.
+abbrev pub ends_dot_dot : ℕ → ℕ → Bool
+ends_dot_dot s b = is_separator b && eqb s 2
+
+-- Whether some segment of the rest of a path is exactly `..`, from the state of the current segment.
+abbrev pub dot_dot_from : ℕ → Bool → List ℕ → Bool
+dot_dot_from s found [] = found || eqb s 2
+dot_dot_from s found (b ∷ rest) = dot_dot_from (next_segment s b) (found || ends_dot_dot s b) rest
+
+-- Whether some segment between separators (or the ends) is exactly `..`.
+abbrev pub has_dot_dot : List ℕ → Bool
+has_dot_dot path = dot_dot_from 0 false path
+
+-- Whether a path starts with an ASCII letter and a colon (58), as a drive does.
+abbrev pub has_drive : List ℕ → Bool
+has_drive [] = false
+has_drive (b ∷ []) = false
+has_drive (b ∷ c ∷ _) = is_letter b && eqb c 58
+
+-- K1: non-empty, not starting with `/`, `\` or `~` (126), no drive, and no `..` segment.
+abbrev pub inside : List ℕ → Bool
+inside [] = false
+inside (b ∷ rest) = not (is_separator b || eqb b 126 || has_drive (b ∷ rest) || has_dot_dot (b ∷ rest))
+
+-- K4. The accepted language (W2.1).
+
+-- `0` to `9` (48 to 57).
+abbrev pub is_digit : ℕ → Bool
+is_digit b = leb 48 b && leb b 57
+
+-- A letter, a digit, or one of `_` (95) `-` (45) `.` (46) `/` (47) `,` (44) `:` (58) `=` (61) `+` (43) `@` (64)
+-- `%` (37).
+abbrev pub is_word_byte : ℕ → Bool
+is_word_byte b =
+  is_letter b || is_digit b || eqb b 95 || eqb b 45 || eqb b 46 || eqb b 47 || eqb b 44 || eqb b 58 || eqb b 61
+  || eqb b 43 || eqb b 64 || eqb b 37
+
+-- Whether every byte is a word byte or a space (32).
+abbrev pub only_words_and_spaces : Bool → List ℕ → Bool
+only_words_and_spaces good [] = good
+only_words_and_spaces good (b ∷ rest) = only_words_and_spaces (good && (is_word_byte b || eqb b 32)) rest
+
+-- Whether some byte is a word byte, so that the text holds a word.
+abbrev pub has_word_byte : Bool → List ℕ → Bool
+has_word_byte some [] = some
+has_word_byte some (b ∷ rest) = has_word_byte (some || is_word_byte b) rest
+
+-- K4: 1 to 65,536 bytes, each a word byte or a space, and at least one word.
+abbrev pub in_language : List ℕ → Bool
+in_language t =
+  not (eqb (length t) 0) && leb (length t) 65536 && only_words_and_spaces true t && has_word_byte false t
+
+-- K5. words: the maximal runs of word bytes, in order.
+
+-- The words so far, with the word just read added if it is not empty.
+abbrev pub flush : List ℕ → List (List ℕ) → List (List ℕ)
+flush word done = cond (eqb (length word) 0) done (done ++ [ word ])
+
+-- The words of the rest of a text, from the word being read and the words before it. A space ends a word.
+abbrev pub split : List ℕ → List (List ℕ) → List ℕ → List (List ℕ)
+split word done [] = flush word done
+split word done (b ∷ rest) = cond (eqb b 32) (split [] (flush word done) rest) (split (word ++ [ b ]) done rest)
+
+-- K5: the words of a text of the language, or None.
+abbrev pub words : List ℕ → Option (List (List ℕ))
+words t = cond (in_language t) (Some (split [] [] t)) None
+
+-- K6. render: the words joined by one space.
+
+-- Whether every byte is a word byte.
+abbrev pub only_word_bytes : Bool → List ℕ → Bool
+only_word_bytes good [] = good
+only_word_bytes good (b ∷ rest) = only_word_bytes (good && is_word_byte b) rest
+
+-- A word: non-empty, and all word bytes.
+abbrev pub is_word : List ℕ → Bool
+is_word w = not (eqb (length w) 0) && only_word_bytes true w
+
+-- The text so far, then a space and each of the rest of the words. `good` says whether every word so far is a word.
+abbrev pub render_from : List ℕ → Bool → List (List ℕ) → Option (List ℕ)
+render_from text good [] = cond (good && leb (length text) 65536) (Some text) None
+render_from text good (w ∷ ws) = render_from ((text ++ [ 32 ]) ++ w) (good && is_word w) ws
+
+-- K6: the words joined by one space, when there is at least one, each is a word, and the text has at most 65,536
+-- bytes; else None.
+abbrev pub render : List (List ℕ) → Option (List ℕ)
+render [] = None
+render (w ∷ ws) = render_from w (is_word w) ws
+
+-- K7. The rows of W2.3 and W3.1, as data. A program is named by an id: 1 to 14 for the programs of one word (`find`
+-- is 14), 20 to 28 for git's and 30 and 31 for npm's. 0 is no program. Every program has a row, `find` included.
+
+-- The id of the first row whose name is `w`, or 0 when no row has it.
+abbrev pub lookup : List (List ℕ × ℕ) → List ℕ → ℕ
+lookup [] w = 0
+lookup (row ∷ rows) w = cond (same row.0 w) row.1 (lookup rows w)
+
+-- Whether a name is in a list of names.
+abbrev pub has_name : List (List ℕ) → List ℕ → Bool
+has_name [] n = false
+has_name (m ∷ ms) n = same m n || has_name ms n
+
+-- Whether a byte is in a list of bytes, from the answer so far.
+abbrev pub has_byte_from : Bool → List ℕ → ℕ → Bool
+has_byte_from found [] c = found
+has_byte_from found (b ∷ rest) c = has_byte_from (found || eqb b c) rest c
+
+abbrev pub has_byte : List ℕ → ℕ → Bool
+has_byte list c = has_byte_from false list c
+
+-- The id of a program of one word, by that word, or 0: the rows, each a name and an id, in order.
+abbrev pub ONE_WORD_ROWS : List (List ℕ × ℕ)
+ONE_WORD_ROWS =
+  (108 ∷ 115 ∷ [], 1) ∷ -- ls
+  (99 ∷ 97 ∷ 116 ∷ [], 2) ∷ -- cat
+  (104 ∷ 101 ∷ 97 ∷ 100 ∷ [], 3) ∷ -- head
+  (116 ∷ 97 ∷ 105 ∷ 108 ∷ [], 4) ∷ -- tail
+  (119 ∷ 99 ∷ [], 5) ∷ -- wc
+  (112 ∷ 119 ∷ 100 ∷ [], 6) ∷ -- pwd
+  (103 ∷ 114 ∷ 101 ∷ 112 ∷ [], 7) ∷ -- grep
+  (114 ∷ 103 ∷ [], 8) ∷ -- rg
+  (109 ∷ 107 ∷ 100 ∷ 105 ∷ 114 ∷ [], 9) ∷ -- mkdir
+  (116 ∷ 111 ∷ 117 ∷ 99 ∷ 104 ∷ [], 10) ∷ -- touch
+  (99 ∷ 112 ∷ [], 11) ∷ -- cp
+  (109 ∷ 118 ∷ [], 12) ∷ -- mv
+  (114 ∷ 109 ∷ [], 13) ∷ -- rm
+  (102 ∷ 105 ∷ 110 ∷ 100 ∷ [], 14) ∷ -- find
+  []
+abbrev pub program : List ℕ → ℕ
+program w = lookup ONE_WORD_ROWS w
+
+-- The id of a git program, by its second word, or 0: the rows, each a name and an id, in order.
+abbrev pub GIT_ROWS : List (List ℕ × ℕ)
+GIT_ROWS =
+  (115 ∷ 116 ∷ 97 ∷ 116 ∷ 117 ∷ 115 ∷ [], 20) ∷ -- status
+  (100 ∷ 105 ∷ 102 ∷ 102 ∷ [], 21) ∷ -- diff
+  (108 ∷ 111 ∷ 103 ∷ [], 22) ∷ -- log
+  (115 ∷ 104 ∷ 111 ∷ 119 ∷ [], 23) ∷ -- show
+  (97 ∷ 100 ∷ 100 ∷ [], 24) ∷ -- add
+  (99 ∷ 111 ∷ 109 ∷ 109 ∷ 105 ∷ 116 ∷ [], 25) ∷ -- commit
+  (112 ∷ 117 ∷ 115 ∷ 104 ∷ [], 26) ∷ -- push
+  (114 ∷ 101 ∷ 115 ∷ 101 ∷ 116 ∷ [], 27) ∷ -- reset
+  (99 ∷ 108 ∷ 101 ∷ 97 ∷ 110 ∷ [], 28) ∷ -- clean
+  []
+abbrev pub git_program : List ℕ → ℕ
+git_program w = lookup GIT_ROWS w
+
+-- The id of an npm program, by its second word, or 0: the rows, each a name and an id, in order.
+abbrev pub NPM_ROWS : List (List ℕ × ℕ)
+NPM_ROWS =
+  (116 ∷ 101 ∷ 115 ∷ 116 ∷ [], 30) ∷ -- test
+  (114 ∷ 117 ∷ 110 ∷ [], 31) ∷ -- run
+  []
+abbrev pub npm_program : List ℕ → ℕ
+npm_program w = lookup NPM_ROWS w
+
+-- The class of each program (W2.3).
+abbrev pub program_class : ℕ → Class
+program_class p =
+  cond (eqb p 1) (ShellRead) ( -- ls
+  cond (eqb p 2) (ShellRead) ( -- cat
+  cond (eqb p 3) (ShellRead) ( -- head
+  cond (eqb p 4) (ShellRead) ( -- tail
+  cond (eqb p 5) (ShellRead) ( -- wc
+  cond (eqb p 6) (ShellRead) ( -- pwd
+  cond (eqb p 7) (ShellRead) ( -- grep
+  cond (eqb p 8) (ShellRead) ( -- rg
+  cond (eqb p 9) (ShellWrite) ( -- mkdir
+  cond (eqb p 10) (ShellWrite) ( -- touch
+  cond (eqb p 11) (ShellWrite) ( -- cp
+  cond (eqb p 12) (ShellWrite) ( -- mv
+  cond (eqb p 13) (ShellDestroy) ( -- rm
+  cond (eqb p 14) (ShellRead) ( -- find
+  cond (eqb p 20) (ShellRead) ( -- git status
+  cond (eqb p 21) (ShellRead) ( -- git diff
+  cond (eqb p 22) (ShellRead) ( -- git log
+  cond (eqb p 23) (ShellRead) ( -- git show
+  cond (eqb p 24) (ShellWrite) ( -- git add
+  cond (eqb p 25) (ShellWrite) ( -- git commit
+  cond (eqb p 26) (ShellDestroy) ( -- git push
+  cond (eqb p 27) (ShellDestroy) ( -- git reset
+  cond (eqb p 28) (ShellDestroy) ( -- git clean
+  cond (eqb p 30) (ShellWrite) ( -- npm test
+  cond (eqb p 31) (ShellWrite) ( -- npm run
+  Unknown)))))))))))))))))))))))))
+
+-- The operand pattern of each program: 0 for FILE*, 1 for TEXT FILE*, 2 for none, 3 for TEXT, 4 for FILE* first.
+abbrev pub operand_pattern : ℕ → ℕ
+operand_pattern p =
+  cond (eqb p 6) (2) ( -- pwd: none
+  cond (eqb p 7) (1) ( -- grep: TEXT FILE*
+  cond (eqb p 8) (1) ( -- rg: TEXT FILE*
+  cond (eqb p 14) (4) ( -- find: FILE* first
+  cond (eqb p 30) (2) ( -- npm test: none
+  cond (eqb p 31) (3) ( -- npm run: TEXT
+  0))))))
+
+-- Each program's short flags.
+abbrev pub short_flags : ℕ → List ℕ
+short_flags p =
+  cond (eqb p 1) (97 ∷ 65 ∷ 108 ∷ 104 ∷ 82 ∷ 114 ∷ 116 ∷ 83 ∷ 100 ∷ 49 ∷ 70 ∷ []) ( -- ls: aAlhRrtSd1F
+  cond (eqb p 2) (110 ∷ 98 ∷ 115 ∷ 65 ∷ 69 ∷ 84 ∷ 118 ∷ []) ( -- cat: nbsAETv
+  cond (eqb p 3) (113 ∷ 118 ∷ []) ( -- head: qv
+  cond (eqb p 4) (113 ∷ 118 ∷ []) ( -- tail: qv
+  cond (eqb p 5) (108 ∷ 119 ∷ 99 ∷ 109 ∷ 76 ∷ []) ( -- wc: lwcmL
+  cond (eqb p 6) (76 ∷ 80 ∷ []) ( -- pwd: LP
+  cond (eqb p 7) (105 ∷ 118 ∷ 110 ∷ 99 ∷ 108 ∷ 76 ∷ 114 ∷ 82 ∷ 119 ∷ 120 ∷ 72 ∷ 104 ∷ 115 ∷ 113 ∷ 69 ∷ 70 ∷ 111 ∷ []) ( -- grep: ivnclLrRwxHhsqEFo
+  cond (eqb p 8) (105 ∷ 118 ∷ 110 ∷ 99 ∷ 108 ∷ 119 ∷ 120 ∷ 70 ∷ 115 ∷ 83 ∷ 72 ∷ 78 ∷ []) ( -- rg: ivnclwxFsSHN
+  cond (eqb p 9) (112 ∷ 118 ∷ []) ( -- mkdir: pv
+  cond (eqb p 10) (97 ∷ 109 ∷ 99 ∷ []) ( -- touch: amc
+  cond (eqb p 11) (114 ∷ 82 ∷ 97 ∷ 102 ∷ 105 ∷ 110 ∷ 112 ∷ 118 ∷ 117 ∷ []) ( -- cp: rRafinpvu
+  cond (eqb p 12) (102 ∷ 105 ∷ 110 ∷ 118 ∷ 117 ∷ []) ( -- mv: finvu
+  cond (eqb p 13) (114 ∷ 82 ∷ 102 ∷ 105 ∷ 118 ∷ 100 ∷ []) ( -- rm: rRfivd
+  cond (eqb p 20) (115 ∷ 98 ∷ []) ( -- git status: sb
+  cond (eqb p 21) (119 ∷ []) ( -- git diff: w
+  cond (eqb p 22) (112 ∷ []) ( -- git log: p
+  cond (eqb p 24) (65 ∷ 117 ∷ 118 ∷ 110 ∷ []) ( -- git add: Auvn
+  cond (eqb p 25) (97 ∷ 113 ∷ 118 ∷ []) ( -- git commit: aqv
+  cond (eqb p 26) (102 ∷ 117 ∷ 110 ∷ 118 ∷ []) ( -- git push: funv
+  cond (eqb p 27) (113 ∷ []) ( -- git reset: q
+  cond (eqb p 28) (102 ∷ 100 ∷ 110 ∷ 120 ∷ 88 ∷ 113 ∷ []) ( -- git clean: fdnxXq
+  [])))))))))))))))))))))
+
+-- Each program's short options with a FILE value.
+abbrev pub short_files : ℕ → List ℕ
+short_files p =
+  cond (eqb p 7) (102 ∷ []) ( -- grep: f
+  cond (eqb p 8) (102 ∷ []) ( -- rg: f
+  cond (eqb p 25) (70 ∷ []) ( -- git commit: F
+  [])))
+
+-- Each program's short options with a NUM value.
+abbrev pub short_nums : ℕ → List ℕ
+short_nums p =
+  cond (eqb p 3) (110 ∷ 99 ∷ []) ( -- head: nc
+  cond (eqb p 4) (110 ∷ 99 ∷ []) ( -- tail: nc
+  cond (eqb p 7) (109 ∷ 65 ∷ 66 ∷ 67 ∷ []) ( -- grep: mABC
+  cond (eqb p 8) (109 ∷ 65 ∷ 66 ∷ 67 ∷ []) ( -- rg: mABC
+  cond (eqb p 22) (110 ∷ []) ( -- git log: n
+  [])))))
+
+-- Each program's short options with a TEXT value.
+abbrev pub short_texts : ℕ → List ℕ
+short_texts p =
+  cond (eqb p 7) (101 ∷ []) ( -- grep: e
+  cond (eqb p 8) (101 ∷ 103 ∷ 116 ∷ 84 ∷ []) ( -- rg: egtT
+  cond (eqb p 9) (109 ∷ []) ( -- mkdir: m
+  cond (eqb p 25) (109 ∷ []) ( -- git commit: m
+  cond (eqb p 28) (101 ∷ []) ( -- git clean: e
+  [])))))
+
+-- Each program's short options marked (p).
+abbrev pub short_marked : ℕ → List ℕ
+short_marked p =
+  cond (eqb p 7) (101 ∷ 102 ∷ []) ( -- grep: ef
+  cond (eqb p 8) (101 ∷ 102 ∷ []) ( -- rg: ef
+  []))
+
+-- Each program's long flags.
+abbrev pub long_flags : ℕ → List (List ℕ)
+long_flags p =
+  cond (eqb p 1) ((45 ∷ 45 ∷ 97 ∷ 108 ∷ 108 ∷ []) ∷ (45 ∷ 45 ∷ 97 ∷ 108 ∷ 109 ∷ 111 ∷ 115 ∷ 116 ∷ 45 ∷ 97 ∷ 108 ∷ 108 ∷ []) ∷ (45 ∷ 45 ∷ 104 ∷ 117 ∷ 109 ∷ 97 ∷ 110 ∷ 45 ∷ 114 ∷ 101 ∷ 97 ∷ 100 ∷ 97 ∷ 98 ∷ 108 ∷ 101 ∷ []) ∷ (45 ∷ 45 ∷ 114 ∷ 101 ∷ 99 ∷ 117 ∷ 114 ∷ 115 ∷ 105 ∷ 118 ∷ 101 ∷ []) ∷ (45 ∷ 45 ∷ 114 ∷ 101 ∷ 118 ∷ 101 ∷ 114 ∷ 115 ∷ 101 ∷ []) ∷ []) ( -- ls: --all --almost-all --human-readable --recursive --reverse
+  cond (eqb p 3) ((45 ∷ 45 ∷ 113 ∷ 117 ∷ 105 ∷ 101 ∷ 116 ∷ []) ∷ (45 ∷ 45 ∷ 118 ∷ 101 ∷ 114 ∷ 98 ∷ 111 ∷ 115 ∷ 101 ∷ []) ∷ []) ( -- head: --quiet --verbose
+  cond (eqb p 4) ((45 ∷ 45 ∷ 113 ∷ 117 ∷ 105 ∷ 101 ∷ 116 ∷ []) ∷ (45 ∷ 45 ∷ 118 ∷ 101 ∷ 114 ∷ 98 ∷ 111 ∷ 115 ∷ 101 ∷ []) ∷ []) ( -- tail: --quiet --verbose
+  cond (eqb p 5) ((45 ∷ 45 ∷ 108 ∷ 105 ∷ 110 ∷ 101 ∷ 115 ∷ []) ∷ (45 ∷ 45 ∷ 119 ∷ 111 ∷ 114 ∷ 100 ∷ 115 ∷ []) ∷ (45 ∷ 45 ∷ 98 ∷ 121 ∷ 116 ∷ 101 ∷ 115 ∷ []) ∷ (45 ∷ 45 ∷ 99 ∷ 104 ∷ 97 ∷ 114 ∷ 115 ∷ []) ∷ []) ( -- wc: --lines --words --bytes --chars
+  cond (eqb p 7) ((45 ∷ 45 ∷ 105 ∷ 103 ∷ 110 ∷ 111 ∷ 114 ∷ 101 ∷ 45 ∷ 99 ∷ 97 ∷ 115 ∷ 101 ∷ []) ∷ (45 ∷ 45 ∷ 105 ∷ 110 ∷ 118 ∷ 101 ∷ 114 ∷ 116 ∷ 45 ∷ 109 ∷ 97 ∷ 116 ∷ 99 ∷ 104 ∷ []) ∷ (45 ∷ 45 ∷ 108 ∷ 105 ∷ 110 ∷ 101 ∷ 45 ∷ 110 ∷ 117 ∷ 109 ∷ 98 ∷ 101 ∷ 114 ∷ []) ∷ (45 ∷ 45 ∷ 99 ∷ 111 ∷ 117 ∷ 110 ∷ 116 ∷ []) ∷ (45 ∷ 45 ∷ 102 ∷ 105 ∷ 108 ∷ 101 ∷ 115 ∷ 45 ∷ 119 ∷ 105 ∷ 116 ∷ 104 ∷ 45 ∷ 109 ∷ 97 ∷ 116 ∷ 99 ∷ 104 ∷ 101 ∷ 115 ∷ []) ∷ (45 ∷ 45 ∷ 114 ∷ 101 ∷ 99 ∷ 117 ∷ 114 ∷ 115 ∷ 105 ∷ 118 ∷ 101 ∷ []) ∷ (45 ∷ 45 ∷ 119 ∷ 111 ∷ 114 ∷ 100 ∷ 45 ∷ 114 ∷ 101 ∷ 103 ∷ 101 ∷ 120 ∷ 112 ∷ []) ∷ (45 ∷ 45 ∷ 108 ∷ 105 ∷ 110 ∷ 101 ∷ 45 ∷ 114 ∷ 101 ∷ 103 ∷ 101 ∷ 120 ∷ 112 ∷ []) ∷ []) ( -- grep: --ignore-case --invert-match --line-number --count --files-with-matches --recursive --word-regexp --line-regexp
+  cond (eqb p 8) ((45 ∷ 45 ∷ 104 ∷ 105 ∷ 100 ∷ 100 ∷ 101 ∷ 110 ∷ []) ∷ (45 ∷ 45 ∷ 105 ∷ 103 ∷ 110 ∷ 111 ∷ 114 ∷ 101 ∷ 45 ∷ 99 ∷ 97 ∷ 115 ∷ 101 ∷ []) ∷ (45 ∷ 45 ∷ 102 ∷ 105 ∷ 120 ∷ 101 ∷ 100 ∷ 45 ∷ 115 ∷ 116 ∷ 114 ∷ 105 ∷ 110 ∷ 103 ∷ 115 ∷ []) ∷ (45 ∷ 45 ∷ 99 ∷ 111 ∷ 117 ∷ 110 ∷ 116 ∷ []) ∷ (45 ∷ 45 ∷ 102 ∷ 105 ∷ 108 ∷ 101 ∷ 115 ∷ 45 ∷ 119 ∷ 105 ∷ 116 ∷ 104 ∷ 45 ∷ 109 ∷ 97 ∷ 116 ∷ 99 ∷ 104 ∷ 101 ∷ 115 ∷ []) ∷ []) ( -- rg: --hidden --ignore-case --fixed-strings --count --files-with-matches
+  cond (eqb p 9) ((45 ∷ 45 ∷ 112 ∷ 97 ∷ 114 ∷ 101 ∷ 110 ∷ 116 ∷ 115 ∷ []) ∷ (45 ∷ 45 ∷ 118 ∷ 101 ∷ 114 ∷ 98 ∷ 111 ∷ 115 ∷ 101 ∷ []) ∷ []) ( -- mkdir: --parents --verbose
+  cond (eqb p 11) ((45 ∷ 45 ∷ 114 ∷ 101 ∷ 99 ∷ 117 ∷ 114 ∷ 115 ∷ 105 ∷ 118 ∷ 101 ∷ []) ∷ []) ( -- cp: --recursive
+  cond (eqb p 13) ((45 ∷ 45 ∷ 114 ∷ 101 ∷ 99 ∷ 117 ∷ 114 ∷ 115 ∷ 105 ∷ 118 ∷ 101 ∷ []) ∷ (45 ∷ 45 ∷ 102 ∷ 111 ∷ 114 ∷ 99 ∷ 101 ∷ []) ∷ []) ( -- rm: --recursive --force
+  cond (eqb p 14) ((45 ∷ 112 ∷ 114 ∷ 105 ∷ 110 ∷ 116 ∷ []) ∷ (45 ∷ 101 ∷ 109 ∷ 112 ∷ 116 ∷ 121 ∷ []) ∷ []) ( -- find: -print -empty
+  cond (eqb p 20) ((45 ∷ 45 ∷ 115 ∷ 104 ∷ 111 ∷ 114 ∷ 116 ∷ []) ∷ (45 ∷ 45 ∷ 98 ∷ 114 ∷ 97 ∷ 110 ∷ 99 ∷ 104 ∷ []) ∷ (45 ∷ 45 ∷ 112 ∷ 111 ∷ 114 ∷ 99 ∷ 101 ∷ 108 ∷ 97 ∷ 105 ∷ 110 ∷ []) ∷ []) ( -- git status: --short --branch --porcelain
+  cond (eqb p 21) ((45 ∷ 45 ∷ 115 ∷ 116 ∷ 97 ∷ 116 ∷ []) ∷ (45 ∷ 45 ∷ 110 ∷ 97 ∷ 109 ∷ 101 ∷ 45 ∷ 111 ∷ 110 ∷ 108 ∷ 121 ∷ []) ∷ (45 ∷ 45 ∷ 110 ∷ 97 ∷ 109 ∷ 101 ∷ 45 ∷ 115 ∷ 116 ∷ 97 ∷ 116 ∷ 117 ∷ 115 ∷ []) ∷ (45 ∷ 45 ∷ 99 ∷ 97 ∷ 99 ∷ 104 ∷ 101 ∷ 100 ∷ []) ∷ (45 ∷ 45 ∷ 115 ∷ 116 ∷ 97 ∷ 103 ∷ 101 ∷ 100 ∷ []) ∷ (45 ∷ 45 ∷ 110 ∷ 111 ∷ 45 ∷ 99 ∷ 111 ∷ 108 ∷ 111 ∷ 114 ∷ []) ∷ (45 ∷ 45 ∷ 110 ∷ 111 ∷ 45 ∷ 101 ∷ 120 ∷ 116 ∷ 45 ∷ 100 ∷ 105 ∷ 102 ∷ 102 ∷ []) ∷ (45 ∷ 45 ∷ 110 ∷ 111 ∷ 45 ∷ 116 ∷ 101 ∷ 120 ∷ 116 ∷ 99 ∷ 111 ∷ 110 ∷ 118 ∷ []) ∷ []) ( -- git diff: --stat --name-only --name-status --cached --staged --no-color --no-ext-diff --no-textconv
+  cond (eqb p 22) ((45 ∷ 45 ∷ 111 ∷ 110 ∷ 101 ∷ 108 ∷ 105 ∷ 110 ∷ 101 ∷ []) ∷ (45 ∷ 45 ∷ 115 ∷ 116 ∷ 97 ∷ 116 ∷ []) ∷ (45 ∷ 45 ∷ 103 ∷ 114 ∷ 97 ∷ 112 ∷ 104 ∷ []) ∷ (45 ∷ 45 ∷ 97 ∷ 108 ∷ 108 ∷ []) ∷ (45 ∷ 45 ∷ 100 ∷ 101 ∷ 99 ∷ 111 ∷ 114 ∷ 97 ∷ 116 ∷ 101 ∷ []) ∷ (45 ∷ 45 ∷ 110 ∷ 97 ∷ 109 ∷ 101 ∷ 45 ∷ 111 ∷ 110 ∷ 108 ∷ 121 ∷ []) ∷ (45 ∷ 45 ∷ 110 ∷ 111 ∷ 45 ∷ 101 ∷ 120 ∷ 116 ∷ 45 ∷ 100 ∷ 105 ∷ 102 ∷ 102 ∷ []) ∷ (45 ∷ 45 ∷ 110 ∷ 111 ∷ 45 ∷ 116 ∷ 101 ∷ 120 ∷ 116 ∷ 99 ∷ 111 ∷ 110 ∷ 118 ∷ []) ∷ []) ( -- git log: --oneline --stat --graph --all --decorate --name-only --no-ext-diff --no-textconv
+  cond (eqb p 23) ((45 ∷ 45 ∷ 115 ∷ 116 ∷ 97 ∷ 116 ∷ []) ∷ (45 ∷ 45 ∷ 110 ∷ 97 ∷ 109 ∷ 101 ∷ 45 ∷ 111 ∷ 110 ∷ 108 ∷ 121 ∷ []) ∷ (45 ∷ 45 ∷ 111 ∷ 110 ∷ 101 ∷ 108 ∷ 105 ∷ 110 ∷ 101 ∷ []) ∷ (45 ∷ 45 ∷ 110 ∷ 111 ∷ 45 ∷ 101 ∷ 120 ∷ 116 ∷ 45 ∷ 100 ∷ 105 ∷ 102 ∷ 102 ∷ []) ∷ (45 ∷ 45 ∷ 110 ∷ 111 ∷ 45 ∷ 116 ∷ 101 ∷ 120 ∷ 116 ∷ 99 ∷ 111 ∷ 110 ∷ 118 ∷ []) ∷ []) ( -- git show: --stat --name-only --oneline --no-ext-diff --no-textconv
+  cond (eqb p 24) ((45 ∷ 45 ∷ 97 ∷ 108 ∷ 108 ∷ []) ∷ (45 ∷ 45 ∷ 117 ∷ 112 ∷ 100 ∷ 97 ∷ 116 ∷ 101 ∷ []) ∷ (45 ∷ 45 ∷ 118 ∷ 101 ∷ 114 ∷ 98 ∷ 111 ∷ 115 ∷ 101 ∷ []) ∷ (45 ∷ 45 ∷ 100 ∷ 114 ∷ 121 ∷ 45 ∷ 114 ∷ 117 ∷ 110 ∷ []) ∷ []) ( -- git add: --all --update --verbose --dry-run
+  cond (eqb p 25) ((45 ∷ 45 ∷ 97 ∷ 108 ∷ 108 ∷ []) ∷ (45 ∷ 45 ∷ 97 ∷ 109 ∷ 101 ∷ 110 ∷ 100 ∷ []) ∷ (45 ∷ 45 ∷ 110 ∷ 111 ∷ 45 ∷ 101 ∷ 100 ∷ 105 ∷ 116 ∷ []) ∷ (45 ∷ 45 ∷ 97 ∷ 108 ∷ 108 ∷ 111 ∷ 119 ∷ 45 ∷ 101 ∷ 109 ∷ 112 ∷ 116 ∷ 121 ∷ []) ∷ (45 ∷ 45 ∷ 113 ∷ 117 ∷ 105 ∷ 101 ∷ 116 ∷ []) ∷ []) ( -- git commit: --all --amend --no-edit --allow-empty --quiet
+  cond (eqb p 26) ((45 ∷ 45 ∷ 102 ∷ 111 ∷ 114 ∷ 99 ∷ 101 ∷ []) ∷ (45 ∷ 45 ∷ 115 ∷ 101 ∷ 116 ∷ 45 ∷ 117 ∷ 112 ∷ 115 ∷ 116 ∷ 114 ∷ 101 ∷ 97 ∷ 109 ∷ []) ∷ (45 ∷ 45 ∷ 100 ∷ 114 ∷ 121 ∷ 45 ∷ 114 ∷ 117 ∷ 110 ∷ []) ∷ (45 ∷ 45 ∷ 116 ∷ 97 ∷ 103 ∷ 115 ∷ []) ∷ (45 ∷ 45 ∷ 118 ∷ 101 ∷ 114 ∷ 98 ∷ 111 ∷ 115 ∷ 101 ∷ []) ∷ []) ( -- git push: --force --set-upstream --dry-run --tags --verbose
+  cond (eqb p 27) ((45 ∷ 45 ∷ 104 ∷ 97 ∷ 114 ∷ 100 ∷ []) ∷ (45 ∷ 45 ∷ 115 ∷ 111 ∷ 102 ∷ 116 ∷ []) ∷ (45 ∷ 45 ∷ 109 ∷ 105 ∷ 120 ∷ 101 ∷ 100 ∷ []) ∷ (45 ∷ 45 ∷ 107 ∷ 101 ∷ 101 ∷ 112 ∷ []) ∷ (45 ∷ 45 ∷ 113 ∷ 117 ∷ 105 ∷ 101 ∷ 116 ∷ []) ∷ []) ( -- git reset: --hard --soft --mixed --keep --quiet
+  cond (eqb p 28) ((45 ∷ 45 ∷ 102 ∷ 111 ∷ 114 ∷ 99 ∷ 101 ∷ []) ∷ (45 ∷ 45 ∷ 100 ∷ 114 ∷ 121 ∷ 45 ∷ 114 ∷ 117 ∷ 110 ∷ []) ∷ (45 ∷ 45 ∷ 113 ∷ 117 ∷ 105 ∷ 101 ∷ 116 ∷ []) ∷ []) ( -- git clean: --force --dry-run --quiet
+  [])))))))))))))))))))
+
+-- Each program's long options with a FILE value.
+abbrev pub long_files : ℕ → List (List ℕ)
+long_files p =
+  cond (eqb p 7) ((45 ∷ 45 ∷ 102 ∷ 105 ∷ 108 ∷ 101 ∷ []) ∷ []) ( -- grep: --file
+  cond (eqb p 14) ((45 ∷ 110 ∷ 101 ∷ 119 ∷ 101 ∷ 114 ∷ []) ∷ []) ( -- find: -newer
+  cond (eqb p 25) ((45 ∷ 45 ∷ 102 ∷ 105 ∷ 108 ∷ 101 ∷ []) ∷ []) ( -- git commit: --file
+  [])))
+
+-- Each program's long options with a NUM value.
+abbrev pub long_nums : ℕ → List (List ℕ)
+long_nums p =
+  cond (eqb p 3) ((45 ∷ 45 ∷ 108 ∷ 105 ∷ 110 ∷ 101 ∷ 115 ∷ []) ∷ (45 ∷ 45 ∷ 98 ∷ 121 ∷ 116 ∷ 101 ∷ 115 ∷ []) ∷ []) ( -- head: --lines --bytes
+  cond (eqb p 4) ((45 ∷ 45 ∷ 108 ∷ 105 ∷ 110 ∷ 101 ∷ 115 ∷ []) ∷ (45 ∷ 45 ∷ 98 ∷ 121 ∷ 116 ∷ 101 ∷ 115 ∷ []) ∷ []) ( -- tail: --lines --bytes
+  cond (eqb p 7) ((45 ∷ 45 ∷ 109 ∷ 97 ∷ 120 ∷ 45 ∷ 99 ∷ 111 ∷ 117 ∷ 110 ∷ 116 ∷ []) ∷ []) ( -- grep: --max-count
+  cond (eqb p 14) ((45 ∷ 109 ∷ 97 ∷ 120 ∷ 100 ∷ 101 ∷ 112 ∷ 116 ∷ 104 ∷ []) ∷ (45 ∷ 109 ∷ 105 ∷ 110 ∷ 100 ∷ 101 ∷ 112 ∷ 116 ∷ 104 ∷ []) ∷ []) ( -- find: -maxdepth -mindepth
+  cond (eqb p 22) ((45 ∷ 45 ∷ 109 ∷ 97 ∷ 120 ∷ 45 ∷ 99 ∷ 111 ∷ 117 ∷ 110 ∷ 116 ∷ []) ∷ []) ( -- git log: --max-count
+  [])))))
+
+-- Each program's long options with a TEXT value.
+abbrev pub long_texts : ℕ → List (List ℕ)
+long_texts p =
+  cond (eqb p 7) ((45 ∷ 45 ∷ 114 ∷ 101 ∷ 103 ∷ 101 ∷ 120 ∷ 112 ∷ []) ∷ []) ( -- grep: --regexp
+  cond (eqb p 8) ((45 ∷ 45 ∷ 103 ∷ 108 ∷ 111 ∷ 98 ∷ []) ∷ (45 ∷ 45 ∷ 116 ∷ 121 ∷ 112 ∷ 101 ∷ []) ∷ []) ( -- rg: --glob --type
+  cond (eqb p 14) ((45 ∷ 110 ∷ 97 ∷ 109 ∷ 101 ∷ []) ∷ (45 ∷ 105 ∷ 110 ∷ 97 ∷ 109 ∷ 101 ∷ []) ∷ (45 ∷ 112 ∷ 97 ∷ 116 ∷ 104 ∷ []) ∷ (45 ∷ 116 ∷ 121 ∷ 112 ∷ 101 ∷ []) ∷ []) ( -- find: -name -iname -path -type
+  cond (eqb p 22) ((45 ∷ 45 ∷ 97 ∷ 117 ∷ 116 ∷ 104 ∷ 111 ∷ 114 ∷ []) ∷ (45 ∷ 45 ∷ 103 ∷ 114 ∷ 101 ∷ 112 ∷ []) ∷ (45 ∷ 45 ∷ 115 ∷ 105 ∷ 110 ∷ 99 ∷ 101 ∷ []) ∷ (45 ∷ 45 ∷ 117 ∷ 110 ∷ 116 ∷ 105 ∷ 108 ∷ []) ∷ (45 ∷ 45 ∷ 102 ∷ 111 ∷ 114 ∷ 109 ∷ 97 ∷ 116 ∷ []) ∷ (45 ∷ 45 ∷ 112 ∷ 114 ∷ 101 ∷ 116 ∷ 116 ∷ 121 ∷ []) ∷ []) ( -- git log: --author --grep --since --until --format --pretty
+  cond (eqb p 23) ((45 ∷ 45 ∷ 102 ∷ 111 ∷ 114 ∷ 109 ∷ 97 ∷ 116 ∷ []) ∷ (45 ∷ 45 ∷ 112 ∷ 114 ∷ 101 ∷ 116 ∷ 116 ∷ 121 ∷ []) ∷ []) ( -- git show: --format --pretty
+  cond (eqb p 25) ((45 ∷ 45 ∷ 109 ∷ 101 ∷ 115 ∷ 115 ∷ 97 ∷ 103 ∷ 101 ∷ []) ∷ []) ( -- git commit: --message
+  []))))))
+
+-- Each program's long options marked (p).
+abbrev pub long_marked : ℕ → List (List ℕ)
+long_marked p =
+  cond (eqb p 7) ((45 ∷ 45 ∷ 114 ∷ 101 ∷ 103 ∷ 101 ∷ 120 ∷ 112 ∷ []) ∷ (45 ∷ 45 ∷ 102 ∷ 105 ∷ 108 ∷ 101 ∷ []) ∷ []) ( -- grep: --regexp --file
+  [])
+
+-- Whether a program's options are whole words (W3.1); else they are GNU's.
+abbrev pub whole_words : ℕ → Bool
+whole_words p =
+  cond (eqb p 14) (true) ( -- find
+  false)
+
+-- The programs whose row says ShellRead (K10, K11), by their words.
+abbrev pub read_names : List (List (List ℕ))
+read_names =
+  ((108 ∷ 115 ∷ []) ∷ []) ∷ -- ls
+  ((99 ∷ 97 ∷ 116 ∷ []) ∷ []) ∷ -- cat
+  ((104 ∷ 101 ∷ 97 ∷ 100 ∷ []) ∷ []) ∷ -- head
+  ((116 ∷ 97 ∷ 105 ∷ 108 ∷ []) ∷ []) ∷ -- tail
+  ((119 ∷ 99 ∷ []) ∷ []) ∷ -- wc
+  ((112 ∷ 119 ∷ 100 ∷ []) ∷ []) ∷ -- pwd
+  ((103 ∷ 114 ∷ 101 ∷ 112 ∷ []) ∷ []) ∷ -- grep
+  ((114 ∷ 103 ∷ []) ∷ []) ∷ -- rg
+  ((102 ∷ 105 ∷ 110 ∷ 100 ∷ []) ∷ []) ∷ -- find
+  ((103 ∷ 105 ∷ 116 ∷ []) ∷ (115 ∷ 116 ∷ 97 ∷ 116 ∷ 117 ∷ 115 ∷ []) ∷ []) ∷ -- git status
+  ((103 ∷ 105 ∷ 116 ∷ []) ∷ (100 ∷ 105 ∷ 102 ∷ 102 ∷ []) ∷ []) ∷ -- git diff
+  ((103 ∷ 105 ∷ 116 ∷ []) ∷ (108 ∷ 111 ∷ 103 ∷ []) ∷ []) ∷ -- git log
+  ((103 ∷ 105 ∷ 116 ∷ []) ∷ (115 ∷ 104 ∷ 111 ∷ 119 ∷ []) ∷ []) ∷ -- git show
+  []
+
+-- The programs whose row says ShellWrite (K10, K11), by their words.
+abbrev pub write_names : List (List (List ℕ))
+write_names =
+  ((109 ∷ 107 ∷ 100 ∷ 105 ∷ 114 ∷ []) ∷ []) ∷ -- mkdir
+  ((116 ∷ 111 ∷ 117 ∷ 99 ∷ 104 ∷ []) ∷ []) ∷ -- touch
+  ((99 ∷ 112 ∷ []) ∷ []) ∷ -- cp
+  ((109 ∷ 118 ∷ []) ∷ []) ∷ -- mv
+  ((103 ∷ 105 ∷ 116 ∷ []) ∷ (97 ∷ 100 ∷ 100 ∷ []) ∷ []) ∷ -- git add
+  ((103 ∷ 105 ∷ 116 ∷ []) ∷ (99 ∷ 111 ∷ 109 ∷ 109 ∷ 105 ∷ 116 ∷ []) ∷ []) ∷ -- git commit
+  ((110 ∷ 112 ∷ 109 ∷ []) ∷ (116 ∷ 101 ∷ 115 ∷ 116 ∷ []) ∷ []) ∷ -- npm test
+  ((110 ∷ 112 ∷ 109 ∷ []) ∷ (114 ∷ 117 ∷ 110 ∷ []) ∷ []) ∷ -- npm run
+  []
+
+-- The programs whose row says ShellDestroy (K10, K11), by their words.
+abbrev pub destroy_names : List (List (List ℕ))
+destroy_names =
+  ((114 ∷ 109 ∷ []) ∷ []) ∷ -- rm
+  ((103 ∷ 105 ∷ 116 ∷ []) ∷ (112 ∷ 117 ∷ 115 ∷ 104 ∷ []) ∷ []) ∷ -- git push
+  ((103 ∷ 105 ∷ 116 ∷ []) ∷ (114 ∷ 101 ∷ 115 ∷ 101 ∷ 116 ∷ []) ∷ []) ∷ -- git reset
+  ((103 ∷ 105 ∷ 116 ∷ []) ∷ (99 ∷ 108 ∷ 101 ∷ 97 ∷ 110 ∷ []) ∷ []) ∷ -- git clean
+  []
+
+-- The line main writes for a class: its name and a line feed.
+abbrev pub class_line : Class → List ℕ
+class_line ShellRead = 83 ∷ 104 ∷ 101 ∷ 108 ∷ 108 ∷ 82 ∷ 101 ∷ 97 ∷ 100 ∷ 10 ∷ []
+class_line ShellWrite = 83 ∷ 104 ∷ 101 ∷ 108 ∷ 108 ∷ 87 ∷ 114 ∷ 105 ∷ 116 ∷ 101 ∷ 10 ∷ []
+class_line ShellDestroy = 83 ∷ 104 ∷ 101 ∷ 108 ∷ 108 ∷ 68 ∷ 101 ∷ 115 ∷ 116 ∷ 114 ∷ 111 ∷ 121 ∷ 10 ∷ []
+class_line Unknown = 85 ∷ 110 ∷ 107 ∷ 110 ∷ 111 ∷ 119 ∷ 110 ∷ 10 ∷ []
+class_line Inside = 73 ∷ 110 ∷ 115 ∷ 105 ∷ 100 ∷ 101 ∷ 10 ∷ []
+class_line Outside = 79 ∷ 117 ∷ 116 ∷ 115 ∷ 105 ∷ 100 ∷ 101 ∷ 10 ∷ []
+
+-- The kind of a short option, by its byte, for a program.
+abbrev pub short_kind : ℕ → ℕ → ℕ
+short_kind p c =
+  cond (has_byte (short_flags p) c) FLAG (
+  cond (has_byte (short_files p) c) FILE (
+  cond (has_byte (short_nums p) c) NUM (
+  cond (has_byte (short_texts p) c) TEXT NONE)))
+
+-- The kind of a long option, by its name with its `--`, for a program.
+abbrev pub long_kind : ℕ → List ℕ → ℕ
+long_kind p n =
+  cond (has_name (long_flags p) n) FLAG (
+  cond (has_name (long_files p) n) FILE (
+  cond (has_name (long_nums p) n) NUM (
+  cond (has_name (long_texts p) n) TEXT NONE)))
+
+-- K8. The reading (W2.4, with W3.2), the same for every program.
+
+-- A long option's name is its word up to the first `=` (61).
+abbrev pub before_eq_from : Bool → List ℕ → List ℕ → List ℕ
+before_eq_from done name [] = name
+before_eq_from done name (b ∷ rest) =
+  cond (done || eqb b 61) (before_eq_from true name rest) (before_eq_from false (name ++ [ b ]) rest)
+
+abbrev pub before_eq : List ℕ → List ℕ
+before_eq w = before_eq_from false [] w
+
+-- And its value, if it has one, is the part after the first `=`.
+abbrev pub after_eq_from : Bool → List ℕ → List ℕ → Option (List ℕ)
+after_eq_from seen value [] = cond seen (Some value) None
+after_eq_from seen value (b ∷ rest) =
+  cond seen (after_eq_from true (value ++ [ b ]) rest) (after_eq_from (eqb b 61) value rest)
+
+abbrev pub after_eq : List ℕ → Option (List ℕ)
+after_eq w = after_eq_from false [] w
+
+-- A cluster's bytes from its first that is not a flag: the option with a value, then the rest of the word.
+abbrev pub after_flags_from : ℕ → Bool → List ℕ → List ℕ → List ℕ
+after_flags_from p found kept [] = kept
+after_flags_from p found kept (c ∷ rest) =
+  cond found (after_flags_from p true (kept ++ [ c ]) rest) (
+  cond (eqb (short_kind p c) FLAG) (after_flags_from p false kept rest)
+    (after_flags_from p true (kept ++ [ c ]) rest))
+
+abbrev pub after_flags : ℕ → List ℕ → List ℕ
+after_flags p cluster = after_flags_from p false [] cluster
+
+-- A word of two or more bytes that starts with `--` (45 45) is a long option.
+abbrev pub is_long : List ℕ → Bool
+is_long [] = false
+is_long (a ∷ []) = false
+is_long (a ∷ b ∷ _) = eqb a 45 && eqb b 45
+
+-- Any other word of two or more bytes that starts with `-` is a cluster of short options.
+abbrev pub is_cluster : List ℕ → Bool
+is_cluster [] = false
+is_cluster (a ∷ []) = false
+is_cluster (a ∷ b ∷ _) = eqb a 45
+
+-- The pairs so far, then each operand as a value of one kind.
+abbrev pub of_kind_from : ℕ → List (ℕ × List ℕ) → List (List ℕ) → List (ℕ × List ℕ)
+of_kind_from k pairs [] = pairs
+of_kind_from k pairs (o ∷ os) = of_kind_from k (pairs ++ [ (k, o) ]) os
+
+-- TEXT FILE* with no (p) option: at least one operand; the first is TEXT and the rest FILE.
+abbrev pub pattern_first : List (ℕ × List ℕ) → List (List ℕ) → Option (List (ℕ × List ℕ))
+pattern_first values [] = None
+pattern_first values (o ∷ os) = Some (of_kind_from FILE (values ++ [ (TEXT, o) ]) os)
+
+-- W2.4 rule 5: the operands against the program's pattern (0 FILE*, 1 TEXT FILE*, 2 none, 3 TEXT, 4 FILE* first),
+-- after the options' values. `marked` says whether a (p) option was given. With FILE* first, the reading has already
+-- refused an operand after an option, so its operands are read as FILE* does.
+abbrev pub with_operands : ℕ → Bool → List (ℕ × List ℕ) → List (List ℕ) → Option (List (ℕ × List ℕ))
+with_operands p marked values operands =
+  cond (eqb (operand_pattern p) 0 || eqb (operand_pattern p) 4) (Some (of_kind_from FILE values operands)) (
+  cond (eqb (operand_pattern p) 2) (cond (eqb (length operands) 0) (Some values) None) (
+  cond (eqb (operand_pattern p) 3)
+    (cond (eqb (length operands) 1) (Some (of_kind_from TEXT values operands)) None) (
+  cond marked (Some (of_kind_from FILE values operands)) (pattern_first values operands))))
+
+-- Whether a word starts with `-`.
+abbrev pub starts_dash : List ℕ → Bool
+starts_dash [] = false
+starts_dash (a ∷ _) = eqb a 45
+
+-- The reading of the rest of the words, from its state: the kind of value the next word must be (NONE when it may
+-- be anything), whether a (p) option was given, whether an option was seen, the options' (kind, value) pairs so far,
+-- the operands so far, and whether the reading has failed. A failed reading reads on, and gives None at the end.
+abbrev pub read_from :
+    ℕ → ℕ → Bool → Bool → List (ℕ × List ℕ) → List (List ℕ) → Bool → List (List ℕ) → Option (List (ℕ × List ℕ))
+read_from p expect marked seen values operands failed [] =
+  cond (failed || not (eqb expect NONE)) None (with_operands p marked values operands)
+read_from p expect marked seen values operands failed (w ∷ ws) =
+  -- The value of the option before.
+  cond (not (eqb expect NONE)) (read_from p NONE marked seen (values ++ [ (expect, w) ]) operands failed ws) (
+  -- `--` and `-` fail.
+  cond (same (45 ∷ 45 ∷ []) w || same (45 ∷ []) w) (read_from p NONE marked seen values operands true ws) (
+  -- W3.2 rule 2w: in a row whose options are whole words, a word that starts with `-` is an option, by its whole
+  -- name; an option with a value takes the next word.
+  cond (whole_words p && starts_dash w) (
+    cond (eqb (long_kind p w) NONE) (read_from p NONE marked true values operands true ws) (
+    cond (eqb (long_kind p w) FLAG) (read_from p NONE marked true values operands failed ws)
+      (read_from p (long_kind p w) (marked || has_name (long_marked p) w) true values operands failed ws))) (
+  -- A long option, by its exact name: a flag takes no `=`; an option with a value takes the part after `=`, or
+  -- the next word.
+  cond (is_long w) (
+    cond (eqb (long_kind p (before_eq w)) NONE) (read_from p NONE marked true values operands true ws) (
+    cond (eqb (long_kind p (before_eq w)) FLAG)
+      (elim (after_eq w) [
+        None ↦ read_from p NONE marked true values operands failed ws
+      | Some _ ↦ read_from p NONE marked true values operands true ws ])
+      (elim (after_eq w) [
+        None ↦ read_from p (long_kind p (before_eq w)) (marked || has_name (long_marked p) (before_eq w)) true
+          values operands failed ws
+      | Some v ↦ read_from p NONE (marked || has_name (long_marked p) (before_eq w)) true
+          (values ++ [ (long_kind p (before_eq w), v) ]) operands failed ws ]))) (
+  -- A cluster: flags one by one; an unknown byte fails; the first option with a value takes the rest of the word,
+  -- or the next word.
+  cond (is_cluster w) (
+    elim (after_flags p (tail w)) [
+      [] ↦ read_from p NONE marked true values operands failed ws
+    | c ∷ r ↦
+        cond (eqb (short_kind p c) NONE) (read_from p NONE marked true values operands true ws) (
+        cond (eqb (length r) 0)
+          (read_from p (short_kind p c) (marked || has_byte (short_marked p) c) true values operands failed ws)
+          (read_from p NONE (marked || has_byte (short_marked p) c) true (values ++ [ (short_kind p c, r) ])
+            operands failed ws)) ]) (
+  -- Any other word is an operand; with FILE* first, an operand after an option fails.
+  cond (seen && eqb (operand_pattern p) 4) (read_from p NONE marked seen values operands true ws)
+  (read_from p NONE marked seen values (operands ++ [ w ]) failed ws))))))
+
+-- K8: the (kind, value) pairs of a program's words after its name, or None.
+abbrev pub read : ℕ → List (List ℕ) → Option (List (ℕ × List ℕ))
+read p args = read_from p NONE false false [] [] false args
+
+-- K9. The class rule (W2.2).
+
+-- Whether every byte is a digit.
+abbrev pub only_digits : Bool → List ℕ → Bool
+only_digits good [] = good
+only_digits good (b ∷ rest) = only_digits (good && is_digit b) rest
+
+-- A NUM value is one or more digits.
+abbrev pub is_number : List ℕ → Bool
+is_number v = not (eqb (length v) 0) && only_digits true v
+
+-- W2.2 rule 4: a FILE value is inside (K1), a NUM value is a number, and a TEXT value may be anything.
+abbrev pub value_ok : ℕ → List ℕ → Bool
+value_ok k v = cond (eqb k FILE) (inside v) (cond (eqb k NUM) (is_number v) true)
+
+abbrev pub values_ok_from : Bool → List (ℕ × List ℕ) → Bool
+values_ok_from good [] = good
+values_ok_from good (kv ∷ rest) = values_ok_from (good && value_ok kv.0 kv.1) rest
+
+abbrev pub values_ok : List (ℕ × List ℕ) → Bool
+values_ok pairs = values_ok_from true pairs
+
+-- The program's class, with the pairs of its reading.
+abbrev pub with_class : Class → Option (List (ℕ × List ℕ)) → Option (Class × List (ℕ × List ℕ))
+with_class c None = None
+with_class c (Some pairs) = Some (c, pairs)
+
+-- A program by its id: none for 0, else its class and its reading of the rest of the words.
+abbrev pub by_program : ℕ → List (List ℕ) → Option (Class × List (ℕ × List ℕ))
+by_program p rest = cond (eqb p 0) None (with_class (program_class p) (read p rest))
+
+-- git's and npm's programs are named by their second word.
+abbrev pub by_second : List ℕ → List (List ℕ) → Option (Class × List (ℕ × List ℕ))
+by_second w [] = None
+by_second w (v ∷ rest) =
+  by_program (cond (same (103 ∷ 105 ∷ 116 ∷ []) w) (git_program v) (npm_program v)) rest
+
+-- Whether a first word names a program by its second word: `git` (103 105 116) or `npm` (110 112 109).
+abbrev pub is_two : List ℕ → Bool
+is_two w = same (103 ∷ 105 ∷ 116 ∷ []) w || same (110 ∷ 112 ∷ 109 ∷ []) w
+
+-- W2.2 rules 2 and 3, with W3.3: the class in the program's row and the pairs its reading gives, or None when there
+-- is no program or the reading fails. No class comes from anywhere but a row.
+abbrev pub reading : List (List ℕ) → Option (Class × List (ℕ × List ℕ))
+reading [] = None
+reading (w ∷ rest) = cond (is_two w) (by_second w rest) (by_program (program w) rest)
+
+-- W2.2 rules 3 to 5: Unknown when the reading fails or a value is not good, else the program's class.
+abbrev pub judge : Option (Class × List (ℕ × List ℕ)) → Class
+judge None = Unknown
+judge (Some it) = cond (values_ok it.1) it.0 Unknown
+
+abbrev pub class_of_words : Option (List (List ℕ)) → Class
+class_of_words None = Unknown
+class_of_words (Some argv) = judge (reading argv)
+
+-- K9: the class of a bash command.
+abbrev pub class_of : List ℕ → Class
+class_of t = class_of_words (words t)
+
+-- K10 and K11. The words that name an argv's program: its first word, or its first two for git and npm.
+abbrev pub first_two : List ℕ → List (List ℕ) → List (List ℕ)
+first_two w [] = w ∷ []
+first_two w (v ∷ _) = w ∷ v ∷ []
+
+abbrev pub program_words : List (List ℕ) → List (List ℕ)
+program_words [] = []
+program_words (w ∷ rest) = cond (is_two w) (first_two w rest) (w ∷ [])
+
+-- Whether two lists of words are equal, word by word.
+abbrev pub same_words : List (List ℕ) → List (List ℕ) → Bool
+same_words [] [] = true
+same_words [] (_ ∷ _) = false
+same_words (_ ∷ _) [] = false
+same_words (x ∷ xs) (y ∷ ys) = same x y && same_words xs ys
+
+-- Whether a program, by its words, is in a list of programs.
+abbrev pub listed : List (List (List ℕ)) → List (List ℕ) → Bool
+listed [] n = false
+listed (m ∷ ms) n = same_words m n || listed ms n
+
+-- The list of programs of a class (K10, K11); no program's row says another class.
+abbrev pub names_of : Class → List (List (List ℕ))
+names_of ShellRead = read_names
+names_of ShellWrite = write_names
+names_of ShellDestroy = destroy_names
+names_of Unknown = []
+names_of Inside = []
+names_of Outside = []
+
+-- K3. The program.
+
+-- What main writes for its input: for `b` (98) and a command, the command's class; for `p` (112) and a path, Inside
+-- or Outside; for no input or another first byte, nothing.
+abbrev pub answer : List ℕ → List ℕ
+answer [] = []
+answer (m ∷ text) =
+  cond (eqb m 98) (class_line (class_of text)) (
+  cond (eqb m 112) (class_line (cond (inside text) Inside Outside)) [])
+
+-- A call main may make: a read of standard input or a write to standard output.
+abbrev pub is_standard : Exchange → Bool
+is_standard call = is_transfer "read" 0 call || is_transfer "write" 1 call
+
+-- The calls from `before` to `after` read these bytes, wrote those, and made no other call.
+pub record Moves (before after : List Exchange) (read written : List ℕ) : Type 0 where
+  pub reads : bytes_in 0 after ≡ bytes_in 0 before ++ read
+  pub writes : bytes_out 1 after ≡ bytes_out 1 before ++ written
+  pub nothing_else : all is_standard after ≡ all is_standard before
+
+abbrev pub has_succeeded : Exchange → Bool
+has_succeeded call = elim call.result [ pos _ ↦ true | negsuc _ ↦ false ]
+
+abbrev pub EndsWith : List Exchange → (Exchange → Type 0) → Type 0
+EndsWith calls Holds =
+    (earlier : List Exchange) × (last : Exchange) × (earlier ++ [ last ] ≡ calls) × Holds last
+
+-- main's claim at each call: it has made only its own calls, and what it has written is the start of the answer
+-- to what it has read.
+abbrev pub Classifying : List Exchange → Type 0
+Classifying now = (read written rest : List ℕ) × Moves [] now read written × (written ++ rest ≡ answer read)
+
+-- From `before` to `now`: the calls read `input`, wrote nothing and failed in none.
+abbrev pub Reading : List Exchange → List Exchange → List ℕ → Type 0
+Reading before now input = Moves before now input [] × (all has_succeeded now ≡ all has_succeeded before)
+
+-- From `before` to `now`: the calls wrote the start of `bytes`, all but `left`, read nothing and failed in none.
+abbrev pub Writing : List Exchange → List Exchange → List ℕ → List ℕ → Type 0
+Writing before now bytes left =
+    (written : List ℕ) × Moves before now [] written × (written ++ left ≡ bytes)
+    × (all has_succeeded now ≡ all has_succeeded before)
+
+-- From `before` to `after`: the calls read `input`, wrote nothing and failed in none, and the last was a read
+-- that gave 0, at the input's end.
+abbrev pub HasRead : List Exchange → List Exchange → List ℕ → Type 0
+HasRead before after input =
+    Reading before after input × EndsWith after (λ last. (is_transfer "read" 0 last ≡ true) × (last.result ≡ pos 0))
+
+-- The last call was main's own, and it failed.
+abbrev pub HasFailed : List Exchange → Type 0
+HasFailed calls =
+    EndsWith calls λ last. (is_standard last ≡ true) × (error : ℕ) × (last.result ≡ negsuc error)
+
+-- read_input's claim at each call: from `before`, it has only read.
+abbrev pub OnlyReads : List Exchange → List Exchange → Type 0
+OnlyReads before now = (read : List ℕ) × Moves before now read []
+
+-- write_all's claim at each call: from `before`, it has written the start of `bytes`, and nothing else.
+abbrev pub WritesStartOf : List Exchange → List ℕ → List Exchange → Type 0
+WritesStartOf before bytes now = (written rest : List ℕ) × Moves before now [] written × (written ++ rest ≡ bytes)
+
+-- From `before` to `after`: the calls wrote `bytes`, read nothing and failed in none.
+abbrev pub HasWritten : List Exchange → List Exchange → List ℕ → Type 0
+HasWritten before after bytes = Moves before after [] bytes × (all has_succeeded after ≡ all has_succeeded before)
+
+-- The last call was a write to standard output that wrote no byte.
+abbrev pub HasStopped : List Exchange → Type 0
+HasStopped calls = EndsWith calls λ last. (is_transfer "write" 1 last ≡ true) × (last.result ≡ pos 0)
+
+-- K3: main's status and calls. 0: it read the whole input, then wrote the answer, and no call failed. 1: it read the
+-- whole input, whose answer is nothing (no mode byte, or another), and wrote nothing. 2: a call failed, or a write
+-- wrote no byte, and main stopped.
+abbrev pub Exits : (status : ℕ) → List Exchange → Type 0
+Exits status calls =
+    ((status ≡ 0) × (input : List ℕ) × (read : List Exchange) × HasRead [] read input
+      × Moves read calls [] (answer input) × (all has_succeeded calls ≡ true))
+    ⊎ ((status ≡ 1) × (input : List ℕ) × HasRead [] calls input × (answer input ≡ []))
+    ⊎ ((status ≡ 2) × (HasFailed calls ⊎ HasStopped calls))

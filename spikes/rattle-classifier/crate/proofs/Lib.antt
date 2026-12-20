@@ -1,0 +1,147 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+mod Claims
+mod Events
+mod Guarantee
+mod Lists
+mod RoundTrip
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.dsh_classify.crate.proofs.Lists use app_assoc, app_nil
+from Rattle.std.specs.Lemmas.Claims use only_own
+from RattleStatements.Proofs.OwnCalls use own_steps
+use Rattle.dsh_classify.crate.needs as needs
+from Rattle.dsh_classify.crate.proofs.Events use
+    answered_ok, empty_if_no_length, in_turn, read_moves, still_succeeding, write_moves
+use Rattle.dsh_classify.specs as specs
+from Rattle.dsh_classify.specs use Moves
+from Rattle.std.specs.Lemmas.Io use append_assoc, append_nothing, count_is, is_a_read, take-drop
+from Rattle.std.specs.System.Io use bytes_read, count_of
+from RattleGenerated.Prelude use Ok
+from native.List use drop, take
+from std.List use [], ◌++◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Rattle's usual lemmas, and the two laws of `++` that a loop which adds at the end needs.
+pub ruleset default_tactic = (auto, app_assoc, app_nil)
+
+-- K3: read_input reads to the end, and claims only reads.
+
+pub read_input-read-count-always {𝓁} : needs.read_input-read-count-always-goal {𝓁}
+read_input-read-count-always known =
+    own_steps λ _ it.
+      (known.loop-count.input ++ bytes_read it.call, in_turn known.loop-count.invariant.0.0 (read_moves _ _ it))
+
+pub read_input-returns-then-count-eq0 {𝓁} : needs.read_input-returns-then-count-eq0-goal {𝓁}
+read_input-returns-then-count-eq0 known =
+    let found = known.read-count.ensures.io in
+    let it = found.0 in
+    let answered = answered_ok it.call.result 0 (sym found.2 ∙ known.in_ok-count.is ∙ ap Ok known.if-count-eq0.is) in
+    let none_read : bytes_read it.call ≡ take 0 known.borrow-read.new =
+        sym found.1 ∙ ap (λ n. take n known.borrow-read.new) (count_is it.call 0 answered) in
+    record {
+      plain = tt;
+      io = (
+        (subst (λ r. Moves known.io.old known.read-count.io r [])
+            (ap (known.loop-count.input ++◌) none_read ∙ append_nothing known.loop-count.input)
+            (in_turn known.loop-count.invariant.0.0 (read_moves _ _ it)),
+          still_succeeding _ _ it.call it.is_next answered ∙ known.loop-count.invariant.0.1),
+        (known.loop-count.io, it.call, it.is_next, (is_a_read it, answered)));
+    }
+
+pub read_input-loop-count-preserved {𝓁} : needs.read_input-loop-count-preserved-goal {𝓁}
+read_input-loop-count-preserved known =
+    let found = known.read-count.ensures.io in
+    let it = found.0 in
+    let answered = answered_ok it.call.result known.in_ok-count.field-0 (sym found.2 ∙ known.in_ok-count.is) in
+    let chunk : bytes_read it.call ≡ known.split_at.result.0.now =
+        sym found.1
+        ∙ ap (λ n. take n known.borrow-read.new) (count_is it.call known.in_ok-count.field-0 answered)
+        ∙ sym known.split_at.ensures.front in
+    ((subst (λ r. Moves known.io.old known.read-count.io r [])
+          (ap (known.loop-count.input ++◌) chunk ∙ sym known.append-input.ensures.value)
+          (in_turn known.loop-count.invariant.0.0 (read_moves _ _ it)),
+        still_succeeding _ _ it.call it.is_next answered ∙ known.loop-count.invariant.0.1),
+      known.read-count.ensures.plain.same_length ∙ known.loop-count.invariant.1)
+
+-- K3: write_all writes all of the line, and claims only writes of its start.
+
+pub write_all-write-written-always {𝓁} : needs.write_all-write-written-always-goal {𝓁}
+write_all-write-written-always known =
+    own_steps λ _ it.
+      let inv = known.loop-bytes.invariant in
+      let bytes = known.loop-bytes.bytes.now in
+      let count = count_of it.call in
+      (inv.0 ++ take count bytes, drop count bytes, in_turn inv.1 (write_moves _ _ it),
+        append_assoc inv.0 _ _ ∙ ap (inv.0 ++◌) (take-drop count bytes) ∙ inv.2)
+
+pub write_all-loop-bytes-preserved {𝓁} : needs.write_all-loop-bytes-preserved-goal {𝓁}
+write_all-loop-bytes-preserved known =
+    let found = known.write-written.ensures.io in
+    let it = found.0 in
+    let count = known.in_ok-written.field-0 in
+    let answered = answered_ok it.call.result count (sym found.1 ∙ known.in_ok-written.is) in
+    let inv = known.loop-bytes.invariant in
+    let bytes = known.loop-bytes.bytes.now in
+    let moved = subst (λ n. Moves known.loop-bytes.io known.write-written.io [] (take n bytes))
+        (count_is it.call count answered) (write_moves _ _ it) in
+    (inv.0 ++ take count bytes, in_turn inv.1 moved,
+      append_assoc inv.0 _ _
+        ∙ ap (inv.0 ++◌) (ap (take count bytes ++◌) known.split_at-bytes.ensures.rest ∙ take-drop count bytes)
+        ∙ inv.2,
+      still_succeeding _ _ it.call it.is_next answered ∙ inv.3)
+
+-- K3: main.
+
+pub main-read_input-input-always {𝓁} : needs.main-read_input-input-always-goal {𝓁}
+main-read_input-input-always known = own_steps λ _ moved. (moved.0, [], specs.answer moved.0, moved.1, refl)
+
+pub main-returns-else-read_input {𝓁} : needs.main-returns-else-read_input-goal {𝓁}
+main-returns-else-read_input known _ ends =
+    rw (only_own ends) (record {
+      plain = tt;
+      io = inr (inr (refl, inl (rw known.in-Err.is at known.read_input-input.ensures.io)));
+    })
+
+pub main-returns-then-len-eq0 {𝓁} : needs.main-returns-then-len-eq0-goal {𝓁}
+main-returns-then-len-eq0 known _ ends =
+    let line = known.answer-line.result.now in
+    let nothing : specs.answer known.in-Ok.field-0 ≡ [] =
+        sym (ap specs.answer known.as_slice.ensures.value)
+        ∙ sym known.answer-line.ensures.value
+        ∙ empty_if_no_length line (sym known.len.ensures.value ∙ known.if-len-eq0.is) in
+    rw (only_own ends) (record {
+      plain = tt;
+      io = inr (inl (refl, known.in-Ok.field-0, rw known.in-Ok.is at known.read_input-input.ensures.io, nothing));
+    })
+
+pub main-returns {𝓁} : needs.main-returns-goal {𝓁}
+main-returns known _ ends =
+    let read = rw known.in-Ok.is at known.read_input-input.ensures.io in
+    let input = known.in-Ok.field-0 in
+    let line_is : known.answer-line.result.now ≡ specs.answer input =
+        known.answer-line.ensures.value ∙ ap specs.answer known.as_slice.ensures.value in
+    rw (only_own ends) (elim known.match-write_all.branch [
+      | inl way ↦
+          let found = rw way.in-Ok-write_all.is at known.write_all.ensures.io in
+          elim way.if-write_all.branch [
+            | inl done ↦
+                let written = rw done.if-write_all.is at found in
+                record {
+                  plain = tt;
+                  io = inl (way.value-is ∙ done.value-is, input, known.read_input-input.io, read,
+                    subst (λ l. Moves known.read_input-input.io known.write_all.io [] l) line_is written.0,
+                    written.1 ∙ read.0.1);
+                }
+            | inr stopped ↦ record {
+                plain = tt;
+                io = inr (inr (way.value-is ∙ stopped.value-is, inr (rw stopped.if-write_all.is at found)));
+              }
+          ]
+      | inr way ↦ record {
+          plain = tt;
+          io = inr (inr (way.value-is, inl (rw way.in-Err-write_all.is at known.write_all.ensures.io)));
+        }
+    ])

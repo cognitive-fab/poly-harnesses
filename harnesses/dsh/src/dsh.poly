@@ -145,8 +145,9 @@ machine Child {
 
   effect classify(call: Content) {
     kind "tool.classify"
-    labels { read:store }
+    labels { read:store, exec }
     class none
+    targets { exec: ["dsh-classify"] }
     retry { attempts 1 }
     ok(r) -> Classified(cls: r.cls, c: r.call)
     failed -> Unclassified()
@@ -458,8 +459,9 @@ machine Session {
 
   effect classify(call: Content) {
     kind "tool.classify"
-    labels { read:store }
+    labels { read:store, exec }
     class none
+    targets { exec: ["dsh-classify"] }
     retry { attempts 1 }
     ok(r) -> Classified(cls: r.cls, c: r.call)
     failed -> Unclassified()

@@ -1,0 +1,1160 @@
+//! dsh's classifier for a bash command or a path (SPEC C3, dsh's amendment W2).
+//!
+//! `main` reads one mode byte and a text on standard input, and writes one class name and a line feed (K3). Each
+//! function's contract says that it returns what its twin in `specs/Lib.antt` returns.
+
+#![total]
+#![targets("x86_64-linux")]
+
+use std::io::{self, Errno};
+
+/// The classes of C3. The first four are a command's; the last two a path's.
+#[derive(Drop)]
+pub enum Class {
+    ShellRead,
+    ShellWrite,
+    ShellDestroy,
+    Unknown,
+    Inside,
+    Outside,
+}
+
+/// The kinds of a signature's entries (W2.3). `NONE` is a name the signature does not have.
+const NONE: u8 = 0;
+const FLAG: u8 = 1;
+const FILE: u8 = 2;
+const NUM: u8 = 3;
+const TEXT: u8 = 4;
+
+/// The operand pattern FILE* (W2.3).
+const FILES: u8 = 0;
+
+/// The longest text of the accepted language, in bytes (K4).
+const MAX_TEXT: usize = 65536;
+
+/// Whether two byte strings are equal.
+fn same(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ specs.same a.now b.now }
+{
+    let mut rest = b;
+    let mut equal = true;
+    for &x in a {
+        match rest.split_first() {
+            Some((&y, tail)) => {
+                equal = equal && x == y;
+                rest = tail;
+            }
+            None => {
+                equal = false;
+            }
+        }
+    }
+    equal && rest.is_empty()
+}
+
+/// A word's bytes after the first.
+fn tail(w: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.tail w.now }
+{
+    match w.split_first() {
+        Some((_, rest)) => rest,
+        None => w,
+    }
+}
+
+/// A copy of some bytes.
+fn copy(bytes: &[u8]) -> Vec<u8>
+    ensures { result ≡ bytes.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    for &b in bytes {
+        out.push(b);
+    }
+    out
+}
+
+/// A text with some bytes added to its end.
+fn append(text: Vec<u8>, bytes: &[u8]) -> Vec<u8>
+    ensures { result ≡ text ++ bytes.now }
+{
+    let mut out = text;
+    for &b in bytes {
+        out.push(b);
+    }
+    out
+}
+
+// K1: the path rule.
+
+/// A separator of path segments: `/` or `\`.
+fn is_separator(b: u8) -> bool
+    ensures { result ≡ specs.is_separator b }
+{
+    b == b'/' || b == b'\\'
+}
+
+fn is_letter(b: u8) -> bool
+    ensures { result ≡ specs.is_letter b }
+{
+    (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z')
+}
+
+fn next_segment(segment: u8, b: u8) -> u8
+    ensures { result ≡ specs.next_segment segment b }
+{
+    if is_separator(b) {
+        0
+    } else if b == b'.' {
+        if segment == 0 {
+            1
+        } else if segment == 1 {
+            2
+        } else {
+            3
+        }
+    } else {
+        3
+    }
+}
+
+fn ends_dot_dot(segment: u8, b: u8) -> bool
+    ensures { result ≡ specs.ends_dot_dot segment b }
+{
+    is_separator(b) && segment == 2
+}
+
+/// Whether some segment between separators is exactly `..`.
+fn has_dot_dot(path: &[u8]) -> bool
+    ensures { result ≡ specs.has_dot_dot path.now }
+{
+    let mut segment: u8 = 0;
+    let mut found = false;
+    for &b in path {
+        found = found || ends_dot_dot(segment, b);
+        segment = next_segment(segment, b);
+    }
+    found || segment == 2
+}
+
+fn has_drive(path: &[u8]) -> bool
+    ensures { result ≡ specs.has_drive path.now }
+{
+    path.len() >= 2 && is_letter(path[0]) && path[1] == b':'
+}
+
+/// K1: a non-empty relative path, not rooted, not under `~`, with no drive and no `..` segment.
+pub fn inside(path: &[u8]) -> bool
+    ensures { result ≡ specs.inside path.now }
+{
+    if path.len() == 0 {
+        return false;
+    }
+    let first = path[0];
+    !(is_separator(first) || first == b'~' || has_drive(path) || has_dot_dot(path))
+}
+
+// K4: the accepted language.
+
+fn is_digit(b: u8) -> bool
+    ensures { result ≡ specs.is_digit b }
+{
+    b >= b'0' && b <= b'9'
+}
+
+/// A word byte (W2.1): a letter, a digit, or one of `_ - . / , : = + @ %`.
+pub fn is_word_byte(b: u8) -> bool
+    ensures { result ≡ specs.is_word_byte b }
+{
+    is_letter(b)
+        || is_digit(b)
+        || b == b'_'
+        || b == b'-'
+        || b == b'.'
+        || b == b'/'
+        || b == b','
+        || b == b':'
+        || b == b'='
+        || b == b'+'
+        || b == b'@'
+        || b == b'%'
+}
+
+/// K4: 1 to 65,536 bytes, each a word byte or a space, and at least one word byte.
+pub fn in_language(text: &[u8]) -> bool
+    ensures { result ≡ specs.in_language text.now }
+{
+    if text.len() == 0 || text.len() > MAX_TEXT {
+        return false;
+    }
+    let mut good = true;
+    let mut some = false;
+    for &b in text {
+        good = good && (is_word_byte(b) || b == b' ');
+        some = some || is_word_byte(b);
+    }
+    good && some
+}
+
+// K5: words.
+
+/// The words so far, with the word just read added if it is not empty.
+fn flush(word: Vec<u8>, done: Vec<Vec<u8>>) -> Vec<Vec<u8>>
+    ensures { result ≡ specs.flush word done }
+{
+    let mut list = done;
+    if word.len() != 0 {
+        list.push(word);
+    }
+    list
+}
+
+/// K5: the maximal runs of word bytes, in order, for a text of the language.
+pub fn words(text: &[u8]) -> Option<Vec<Vec<u8>>>
+    ensures { result ≡ specs.words text.now }
+{
+    if !in_language(text) {
+        return None;
+    }
+    let mut list: Vec<Vec<u8>> = Vec::new();
+    let mut word: Vec<u8> = Vec::new();
+    for &b in text {
+        if b == b' ' {
+            list = flush(word, list);
+            word = Vec::new();
+        } else {
+            word.push(b);
+        }
+    }
+    Some(flush(word, list))
+}
+
+// K6: render.
+
+/// A word: non-empty, and all word bytes.
+fn is_word(w: &[u8]) -> bool
+    ensures { result ≡ specs.is_word w.now }
+{
+    if w.len() == 0 {
+        return false;
+    }
+    let mut good = true;
+    for &b in w {
+        good = good && is_word_byte(b);
+    }
+    good
+}
+
+/// K6: the words joined by one space, when there is at least one, each is a word, and the result has at most
+/// 65,536 bytes.
+pub fn render(argv: &[Vec<u8>]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.render argv.now }
+{
+    let Some((first, rest)) = argv.split_first() else {
+        return None;
+    };
+    let mut text = copy(first.as_slice());
+    let mut good = is_word(first.as_slice());
+    for word in rest {
+        text.push(b' ');
+        text = append(text, word.as_slice());
+        good = good && is_word(word.as_slice());
+    }
+    if good && text.len() <= MAX_TEXT {
+        Some(text)
+    } else {
+        None
+    }
+}
+
+// K7: the rows of W2.3 and W3.1, as data. A program is named by an id: 1 to 14 for the programs of one word (`find`
+// is 14), 20 to 28 for git's and 30 and 31 for npm's. 0 is no program.
+
+/// Whether a byte is in a list of bytes.
+fn has_byte(list: &[u8], c: u8) -> bool
+    ensures { result ≡ specs.has_byte list.now c }
+{
+    let mut found = false;
+    for &b in list {
+        found = found || b == c;
+    }
+    found
+}
+
+/// The id of a program of one word, by that word, or 0.
+fn program(w: &[u8]) -> u8
+    ensures { result ≡ specs.program w.now }
+{
+    if same(b"ls", w) {
+        1
+    } else if same(b"cat", w) {
+        2
+    } else if same(b"head", w) {
+        3
+    } else if same(b"tail", w) {
+        4
+    } else if same(b"wc", w) {
+        5
+    } else if same(b"pwd", w) {
+        6
+    } else if same(b"grep", w) {
+        7
+    } else if same(b"rg", w) {
+        8
+    } else if same(b"mkdir", w) {
+        9
+    } else if same(b"touch", w) {
+        10
+    } else if same(b"cp", w) {
+        11
+    } else if same(b"mv", w) {
+        12
+    } else if same(b"rm", w) {
+        13
+    } else if same(b"find", w) {
+        14
+    } else {
+        0
+    }
+}
+
+/// The id of a git program, by its second word, or 0.
+fn git_program(w: &[u8]) -> u8
+    ensures { result ≡ specs.git_program w.now }
+{
+    if same(b"status", w) {
+        20
+    } else if same(b"diff", w) {
+        21
+    } else if same(b"log", w) {
+        22
+    } else if same(b"show", w) {
+        23
+    } else if same(b"add", w) {
+        24
+    } else if same(b"commit", w) {
+        25
+    } else if same(b"push", w) {
+        26
+    } else if same(b"reset", w) {
+        27
+    } else if same(b"clean", w) {
+        28
+    } else {
+        0
+    }
+}
+
+/// The id of an npm program, by its second word, or 0.
+fn npm_program(w: &[u8]) -> u8
+    ensures { result ≡ specs.npm_program w.now }
+{
+    if same(b"test", w) {
+        30
+    } else if same(b"run", w) {
+        31
+    } else {
+        0
+    }
+}
+
+/// The class of each program (W2.3).
+fn program_class(p: u8) -> Class
+    ensures { result ≡ specs.program_class p }
+{
+    if p == 1 { // ls
+        Class::ShellRead
+    } else if p == 2 { // cat
+        Class::ShellRead
+    } else if p == 3 { // head
+        Class::ShellRead
+    } else if p == 4 { // tail
+        Class::ShellRead
+    } else if p == 5 { // wc
+        Class::ShellRead
+    } else if p == 6 { // pwd
+        Class::ShellRead
+    } else if p == 7 { // grep
+        Class::ShellRead
+    } else if p == 8 { // rg
+        Class::ShellRead
+    } else if p == 9 { // mkdir
+        Class::ShellWrite
+    } else if p == 10 { // touch
+        Class::ShellWrite
+    } else if p == 11 { // cp
+        Class::ShellWrite
+    } else if p == 12 { // mv
+        Class::ShellWrite
+    } else if p == 13 { // rm
+        Class::ShellDestroy
+    } else if p == 14 { // find
+        Class::ShellRead
+    } else if p == 20 { // git status
+        Class::ShellRead
+    } else if p == 21 { // git diff
+        Class::ShellRead
+    } else if p == 22 { // git log
+        Class::ShellRead
+    } else if p == 23 { // git show
+        Class::ShellRead
+    } else if p == 24 { // git add
+        Class::ShellWrite
+    } else if p == 25 { // git commit
+        Class::ShellWrite
+    } else if p == 26 { // git push
+        Class::ShellDestroy
+    } else if p == 27 { // git reset
+        Class::ShellDestroy
+    } else if p == 28 { // git clean
+        Class::ShellDestroy
+    } else if p == 30 { // npm test
+        Class::ShellWrite
+    } else if p == 31 { // npm run
+        Class::ShellWrite
+    } else {
+        Class::Unknown
+    }
+}
+
+/// The operand pattern of each program (W2.3).
+fn operand_pattern(p: u8) -> u8
+    ensures { result ≡ specs.operand_pattern p }
+{
+    if p == 6 { // pwd: none
+        2
+    } else if p == 7 { // grep: TEXT FILE*
+        1
+    } else if p == 8 { // rg: TEXT FILE*
+        1
+    } else if p == 14 { // find: FILE* first
+        4
+    } else if p == 30 { // npm test: none
+        2
+    } else if p == 31 { // npm run: TEXT
+        3
+    } else {
+        FILES
+    }
+}
+
+/// Each program's short flags.
+fn short_flags(p: u8) -> &'static [u8]
+    ensures { result.now ≡ specs.short_flags p }
+{
+    if p == 1 { // ls
+        b"aAlhRrtSd1F"
+    } else if p == 2 { // cat
+        b"nbsAETv"
+    } else if p == 3 { // head
+        b"qv"
+    } else if p == 4 { // tail
+        b"qv"
+    } else if p == 5 { // wc
+        b"lwcmL"
+    } else if p == 6 { // pwd
+        b"LP"
+    } else if p == 7 { // grep
+        b"ivnclLrRwxHhsqEFo"
+    } else if p == 8 { // rg
+        b"ivnclwxFsSHN"
+    } else if p == 9 { // mkdir
+        b"pv"
+    } else if p == 10 { // touch
+        b"amc"
+    } else if p == 11 { // cp
+        b"rRafinpvu"
+    } else if p == 12 { // mv
+        b"finvu"
+    } else if p == 13 { // rm
+        b"rRfivd"
+    } else if p == 20 { // git status
+        b"sb"
+    } else if p == 21 { // git diff
+        b"w"
+    } else if p == 22 { // git log
+        b"p"
+    } else if p == 24 { // git add
+        b"Auvn"
+    } else if p == 25 { // git commit
+        b"aqv"
+    } else if p == 26 { // git push
+        b"funv"
+    } else if p == 27 { // git reset
+        b"q"
+    } else if p == 28 { // git clean
+        b"fdnxXq"
+    } else {
+        b""
+    }
+}
+
+/// Each program's short options with a FILE value.
+fn short_files(p: u8) -> &'static [u8]
+    ensures { result.now ≡ specs.short_files p }
+{
+    if p == 7 { // grep
+        b"f"
+    } else if p == 8 { // rg
+        b"f"
+    } else if p == 25 { // git commit
+        b"F"
+    } else {
+        b""
+    }
+}
+
+/// Each program's short options with a NUM value.
+fn short_nums(p: u8) -> &'static [u8]
+    ensures { result.now ≡ specs.short_nums p }
+{
+    if p == 3 { // head
+        b"nc"
+    } else if p == 4 { // tail
+        b"nc"
+    } else if p == 7 { // grep
+        b"mABC"
+    } else if p == 8 { // rg
+        b"mABC"
+    } else if p == 22 { // git log
+        b"n"
+    } else {
+        b""
+    }
+}
+
+/// Each program's short options with a TEXT value.
+fn short_texts(p: u8) -> &'static [u8]
+    ensures { result.now ≡ specs.short_texts p }
+{
+    if p == 7 { // grep
+        b"e"
+    } else if p == 8 { // rg
+        b"egtT"
+    } else if p == 9 { // mkdir
+        b"m"
+    } else if p == 25 { // git commit
+        b"m"
+    } else if p == 28 { // git clean
+        b"e"
+    } else {
+        b""
+    }
+}
+
+/// Each program's short options marked (p).
+fn short_marked(p: u8) -> &'static [u8]
+    ensures { result.now ≡ specs.short_marked p }
+{
+    if p == 7 { // grep
+        b"ef"
+    } else if p == 8 { // rg
+        b"ef"
+    } else {
+        b""
+    }
+}
+
+/// Whether a name is one of the program's long flags.
+fn in_long_flags(p: u8, name: &[u8]) -> bool
+    ensures { result ≡ specs.has_name (specs.long_flags p) name.now }
+{
+    if p == 1 { // ls
+        same(b"--all", name) || (same(b"--almost-all", name) || (same(b"--human-readable", name) || (same(b"--recursive", name) || (same(b"--reverse", name) || false))))
+    } else if p == 3 { // head
+        same(b"--quiet", name) || (same(b"--verbose", name) || false)
+    } else if p == 4 { // tail
+        same(b"--quiet", name) || (same(b"--verbose", name) || false)
+    } else if p == 5 { // wc
+        same(b"--lines", name) || (same(b"--words", name) || (same(b"--bytes", name) || (same(b"--chars", name) || false)))
+    } else if p == 7 { // grep
+        same(b"--ignore-case", name) || (same(b"--invert-match", name) || (same(b"--line-number", name) || (same(b"--count", name) || (same(b"--files-with-matches", name) || (same(b"--recursive", name) || (same(b"--word-regexp", name) || (same(b"--line-regexp", name) || false)))))))
+    } else if p == 8 { // rg
+        same(b"--hidden", name) || (same(b"--ignore-case", name) || (same(b"--fixed-strings", name) || (same(b"--count", name) || (same(b"--files-with-matches", name) || false))))
+    } else if p == 9 { // mkdir
+        same(b"--parents", name) || (same(b"--verbose", name) || false)
+    } else if p == 11 { // cp
+        same(b"--recursive", name) || false
+    } else if p == 13 { // rm
+        same(b"--recursive", name) || (same(b"--force", name) || false)
+    } else if p == 14 { // find
+        same(b"-print", name) || (same(b"-empty", name) || false)
+    } else if p == 20 { // git status
+        same(b"--short", name) || (same(b"--branch", name) || (same(b"--porcelain", name) || false))
+    } else if p == 21 { // git diff
+        same(b"--stat", name) || (same(b"--name-only", name) || (same(b"--name-status", name) || (same(b"--cached", name) || (same(b"--staged", name) || (same(b"--no-color", name) || (same(b"--no-ext-diff", name) || (same(b"--no-textconv", name) || false)))))))
+    } else if p == 22 { // git log
+        same(b"--oneline", name) || (same(b"--stat", name) || (same(b"--graph", name) || (same(b"--all", name) || (same(b"--decorate", name) || (same(b"--name-only", name) || (same(b"--no-ext-diff", name) || (same(b"--no-textconv", name) || false)))))))
+    } else if p == 23 { // git show
+        same(b"--stat", name) || (same(b"--name-only", name) || (same(b"--oneline", name) || (same(b"--no-ext-diff", name) || (same(b"--no-textconv", name) || false))))
+    } else if p == 24 { // git add
+        same(b"--all", name) || (same(b"--update", name) || (same(b"--verbose", name) || (same(b"--dry-run", name) || false)))
+    } else if p == 25 { // git commit
+        same(b"--all", name) || (same(b"--amend", name) || (same(b"--no-edit", name) || (same(b"--allow-empty", name) || (same(b"--quiet", name) || false))))
+    } else if p == 26 { // git push
+        same(b"--force", name) || (same(b"--set-upstream", name) || (same(b"--dry-run", name) || (same(b"--tags", name) || (same(b"--verbose", name) || false))))
+    } else if p == 27 { // git reset
+        same(b"--hard", name) || (same(b"--soft", name) || (same(b"--mixed", name) || (same(b"--keep", name) || (same(b"--quiet", name) || false))))
+    } else if p == 28 { // git clean
+        same(b"--force", name) || (same(b"--dry-run", name) || (same(b"--quiet", name) || false))
+    } else {
+        false
+    }
+}
+
+/// Whether a name is one of the program's long options with a FILE value.
+fn in_long_files(p: u8, name: &[u8]) -> bool
+    ensures { result ≡ specs.has_name (specs.long_files p) name.now }
+{
+    if p == 7 { // grep
+        same(b"--file", name) || false
+    } else if p == 14 { // find
+        same(b"-newer", name) || false
+    } else if p == 25 { // git commit
+        same(b"--file", name) || false
+    } else {
+        false
+    }
+}
+
+/// Whether a name is one of the program's long options with a NUM value.
+fn in_long_nums(p: u8, name: &[u8]) -> bool
+    ensures { result ≡ specs.has_name (specs.long_nums p) name.now }
+{
+    if p == 3 { // head
+        same(b"--lines", name) || (same(b"--bytes", name) || false)
+    } else if p == 4 { // tail
+        same(b"--lines", name) || (same(b"--bytes", name) || false)
+    } else if p == 7 { // grep
+        same(b"--max-count", name) || false
+    } else if p == 14 { // find
+        same(b"-maxdepth", name) || (same(b"-mindepth", name) || false)
+    } else if p == 22 { // git log
+        same(b"--max-count", name) || false
+    } else {
+        false
+    }
+}
+
+/// Whether a name is one of the program's long options with a TEXT value.
+fn in_long_texts(p: u8, name: &[u8]) -> bool
+    ensures { result ≡ specs.has_name (specs.long_texts p) name.now }
+{
+    if p == 7 { // grep
+        same(b"--regexp", name) || false
+    } else if p == 8 { // rg
+        same(b"--glob", name) || (same(b"--type", name) || false)
+    } else if p == 14 { // find
+        same(b"-name", name) || (same(b"-iname", name) || (same(b"-path", name) || (same(b"-type", name) || false)))
+    } else if p == 22 { // git log
+        same(b"--author", name) || (same(b"--grep", name) || (same(b"--since", name) || (same(b"--until", name) || (same(b"--format", name) || (same(b"--pretty", name) || false)))))
+    } else if p == 23 { // git show
+        same(b"--format", name) || (same(b"--pretty", name) || false)
+    } else if p == 25 { // git commit
+        same(b"--message", name) || false
+    } else {
+        false
+    }
+}
+
+/// Whether a name is one of the program's long options marked (p).
+fn in_long_marked(p: u8, name: &[u8]) -> bool
+    ensures { result ≡ specs.has_name (specs.long_marked p) name.now }
+{
+    if p == 7 { // grep
+        same(b"--regexp", name) || (same(b"--file", name) || false)
+    } else {
+        false
+    }
+}
+
+/// Whether a program's options are whole words (W3.1).
+fn whole_words(p: u8) -> bool
+    ensures { result ≡ specs.whole_words p }
+{
+    if p == 14 { // find
+        true
+    } else {
+        false
+    }
+}
+
+/// The line main writes for a class: its name and a line feed.
+fn class_line(class: Class) -> &'static [u8]
+    ensures { result.now ≡ specs.class_line class }
+{
+    match class {
+        Class::ShellRead => b"ShellRead\n",
+        Class::ShellWrite => b"ShellWrite\n",
+        Class::ShellDestroy => b"ShellDestroy\n",
+        Class::Unknown => b"Unknown\n",
+        Class::Inside => b"Inside\n",
+        Class::Outside => b"Outside\n",
+    }
+}
+
+/// The kind of a short option, by its byte, for a program.
+fn short_kind(p: u8, c: u8) -> u8
+    ensures { result ≡ specs.short_kind p c }
+{
+    if has_byte(short_flags(p), c) {
+        FLAG
+    } else if has_byte(short_files(p), c) {
+        FILE
+    } else if has_byte(short_nums(p), c) {
+        NUM
+    } else if has_byte(short_texts(p), c) {
+        TEXT
+    } else {
+        NONE
+    }
+}
+
+/// The kind of a long option, by its name with its `--`, for a program.
+fn long_kind(p: u8, name: &[u8]) -> u8
+    ensures { result ≡ specs.long_kind p name.now }
+{
+    if in_long_flags(p, name) {
+        FLAG
+    } else if in_long_files(p, name) {
+        FILE
+    } else if in_long_nums(p, name) {
+        NUM
+    } else if in_long_texts(p, name) {
+        TEXT
+    } else {
+        NONE
+    }
+}
+
+// K8: the reading.
+
+/// A long option's name: its word up to the first `=`.
+fn before_eq(w: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.before_eq w.now }
+{
+    let mut done = false;
+    let mut name: Vec<u8> = Vec::new();
+    for &b in w {
+        if done || b == b'=' {
+            done = true;
+        } else {
+            name.push(b);
+        }
+    }
+    name
+}
+
+/// A long option's value, if it has one: the part of its word after the first `=`.
+fn after_eq(w: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.after_eq w.now }
+{
+    let mut seen = false;
+    let mut value: Vec<u8> = Vec::new();
+    for &b in w {
+        if seen {
+            value.push(b);
+        } else {
+            seen = b == b'=';
+        }
+    }
+    if seen {
+        Some(value)
+    } else {
+        None
+    }
+}
+
+/// A cluster's bytes from its first that is not a flag.
+fn after_flags(p: u8, cluster: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.after_flags p cluster.now }
+{
+    let mut found = false;
+    let mut kept: Vec<u8> = Vec::new();
+    for &c in cluster {
+        if found {
+            kept.push(c);
+        } else if short_kind(p, c) == FLAG {
+        } else {
+            found = true;
+            kept.push(c);
+        }
+    }
+    kept
+}
+
+/// A word of two or more bytes that starts with `--`.
+fn is_long(w: &[u8]) -> bool
+    ensures { result ≡ specs.is_long w.now }
+{
+    match w.split_first() {
+        None => false,
+        Some((&a, rest)) => match rest.split_first() {
+            None => false,
+            Some((&b, _)) => a == b'-' && b == b'-',
+        },
+    }
+}
+
+/// A word of two or more bytes that starts with `-`.
+fn is_cluster(w: &[u8]) -> bool
+    ensures { result ≡ specs.is_cluster w.now }
+{
+    match w.split_first() {
+        None => false,
+        Some((&a, rest)) => match rest.split_first() {
+            None => false,
+            Some((_, _)) => a == b'-',
+        },
+    }
+}
+
+/// The pairs so far, then each operand as a value of one kind.
+fn of_kind(k: u8, pairs: Vec<(u8, Vec<u8>)>, operands: &[Vec<u8>]) -> Vec<(u8, Vec<u8>)>
+    ensures { result ≡ specs.of_kind_from k pairs operands.now }
+{
+    let mut out = pairs;
+    for o in operands {
+        out.push((k, copy(o.as_slice())));
+    }
+    out
+}
+
+/// TEXT FILE* with no (p) option: the first operand is TEXT and the rest FILE.
+fn pattern_first(values: Vec<(u8, Vec<u8>)>, operands: &[Vec<u8>]) -> Option<Vec<(u8, Vec<u8>)>>
+    ensures { result ≡ specs.pattern_first values operands.now }
+{
+    match operands.split_first() {
+        None => None,
+        Some((first, rest)) => {
+            let mut pairs = values;
+            pairs.push((TEXT, copy(first.as_slice())));
+            Some(of_kind(FILE, pairs, rest))
+        }
+    }
+}
+
+/// W2.4 rule 5: the operands against the program's pattern, after the options' values.
+fn with_operands(p: u8, marked: bool, values: Vec<(u8, Vec<u8>)>, operands: &[Vec<u8>]) -> Option<Vec<(u8, Vec<u8>)>>
+    ensures { result ≡ specs.with_operands p marked values operands.now }
+{
+    let pattern = operand_pattern(p);
+    if pattern == 0 || pattern == 4 {
+        Some(of_kind(FILE, values, operands))
+    } else if pattern == 2 {
+        if operands.len() == 0 {
+            Some(values)
+        } else {
+            None
+        }
+    } else if pattern == 3 {
+        if operands.len() == 1 {
+            Some(of_kind(TEXT, values, operands))
+        } else {
+            None
+        }
+    } else if marked {
+        Some(of_kind(FILE, values, operands))
+    } else {
+        pattern_first(values, operands)
+    }
+}
+
+/// Whether a word starts with `-`.
+fn starts_dash(w: &[u8]) -> bool
+    ensures { result ≡ specs.starts_dash w.now }
+{
+    match w.split_first() {
+        None => false,
+        Some((&a, _)) => a == b'-',
+    }
+}
+
+/// K8: the (kind, value) pairs of a program's words after its name, or None (W2.4 with W3.2), for every program.
+fn read(p: u8, args: &[Vec<u8>]) -> Option<Vec<(u8, Vec<u8>)>>
+    ensures { result ≡ specs.read p args.now }
+{
+    let mut expect: u8 = NONE;
+    let mut marked = false;
+    let mut seen = false;
+    let mut values: Vec<(u8, Vec<u8>)> = Vec::new();
+    let mut operands: Vec<Vec<u8>> = Vec::new();
+    let mut failed = false;
+    for arg in args {
+        let w = arg.as_slice();
+        if expect != NONE {
+            values.push((expect, copy(w)));
+            expect = NONE;
+        } else if same(b"--", w) || same(b"-", w) {
+            failed = true;
+        } else if whole_words(p) && starts_dash(w) {
+            seen = true;
+            let kind = long_kind(p, w);
+            if kind == NONE {
+                failed = true;
+            } else if kind == FLAG {
+            } else {
+                marked = marked || in_long_marked(p, w);
+                expect = kind;
+            }
+        } else if is_long(w) {
+            seen = true;
+            let name = before_eq(w);
+            let kind = long_kind(p, name.as_slice());
+            let value = after_eq(w);
+            if kind == NONE {
+                failed = true;
+            } else if kind == FLAG {
+                match value {
+                    None => {}
+                    Some(_) => {
+                        failed = true;
+                    }
+                }
+            } else {
+                marked = marked || in_long_marked(p, name.as_slice());
+                match value {
+                    None => {
+                        expect = kind;
+                    }
+                    Some(v) => {
+                        values.push((kind, v));
+                    }
+                }
+            }
+        } else if is_cluster(w) {
+            seen = true;
+            let rest = after_flags(p, tail(w));
+            match rest.as_slice().split_first() {
+                None => {}
+                Some((&c, r)) => {
+                    let kind = short_kind(p, c);
+                    if kind == NONE {
+                        failed = true;
+                    } else {
+                        marked = marked || has_byte(short_marked(p), c);
+                        if r.len() == 0 {
+                            expect = kind;
+                        } else {
+                            values.push((kind, copy(r)));
+                        }
+                    }
+                }
+            }
+        } else if seen && operand_pattern(p) == 4 {
+            failed = true;
+        } else {
+            operands.push(copy(w));
+        }
+    }
+    if failed || expect != NONE {
+        None
+    } else {
+        with_operands(p, marked, values, operands.as_slice())
+    }
+}
+
+// K9: the class rule.
+
+/// A NUM value: one or more digits.
+fn is_number(v: &[u8]) -> bool
+    ensures { result ≡ specs.is_number v.now }
+{
+    if v.len() == 0 {
+        return false;
+    }
+    let mut good = true;
+    for &b in v {
+        good = good && is_digit(b);
+    }
+    good
+}
+
+/// W2.2 rule 4: a FILE value is inside, a NUM value is a number; a TEXT value may be anything.
+fn value_ok(k: u8, v: &[u8]) -> bool
+    ensures { result ≡ specs.value_ok k v.now }
+{
+    if k == FILE {
+        inside(v)
+    } else if k == NUM {
+        is_number(v)
+    } else {
+        true
+    }
+}
+
+fn values_ok(pairs: &[(u8, Vec<u8>)]) -> bool
+    ensures { result ≡ specs.values_ok pairs.now }
+{
+    let mut good = true;
+    for pair in pairs {
+        good = good && value_ok(pair.0, pair.1.as_slice());
+    }
+    good
+}
+
+/// The program's class, with the pairs of its reading.
+fn with_class(class: Class, read: Option<Vec<(u8, Vec<u8>)>>) -> Option<(Class, Vec<(u8, Vec<u8>)>)>
+    ensures { result ≡ specs.with_class class read }
+{
+    match read {
+        None => None,
+        Some(pairs) => Some((class, pairs)),
+    }
+}
+
+/// A program by its id: none for 0, else its class and its reading of the rest of the words.
+fn by_program(p: u8, rest: &[Vec<u8>]) -> Option<(Class, Vec<(u8, Vec<u8>)>)>
+    ensures { result ≡ specs.by_program p rest.now }
+{
+    if p == 0 {
+        None
+    } else {
+        with_class(program_class(p), read(p, rest))
+    }
+}
+
+/// git's and npm's programs, by their second word.
+fn by_second(w: &[u8], args: &[Vec<u8>]) -> Option<(Class, Vec<(u8, Vec<u8>)>)>
+    ensures { result ≡ specs.by_second w.now args.now }
+{
+    match args.split_first() {
+        None => None,
+        Some((second, rest)) => {
+            let p = if same(b"git", w) {
+                git_program(second.as_slice())
+            } else {
+                npm_program(second.as_slice())
+            };
+            by_program(p, rest)
+        }
+    }
+}
+
+/// W2.2 rules 2 and 3, with W3.3: the class in the program's row and the pairs its reading gives, or None.
+fn reading(argv: &[Vec<u8>]) -> Option<(Class, Vec<(u8, Vec<u8>)>)>
+    ensures { result ≡ specs.reading argv.now }
+{
+    match argv.split_first() {
+        None => None,
+        Some((first, rest)) => {
+            let w = first.as_slice();
+            if same(b"git", w) || same(b"npm", w) {
+                by_second(w, rest)
+            } else {
+                by_program(program(w), rest)
+            }
+        }
+    }
+}
+
+/// W2.2 rules 3 to 5: Unknown when the reading fails or a value is not good, else the program's class.
+fn judge(found: Option<(Class, Vec<(u8, Vec<u8>)>)>) -> Class
+    ensures { result ≡ specs.judge found }
+{
+    match found {
+        None => Class::Unknown,
+        Some((class, pairs)) => {
+            if values_ok(pairs.as_slice()) {
+                class
+            } else {
+                Class::Unknown
+            }
+        }
+    }
+}
+
+/// K9 and K2: the class of a bash command, from its text alone.
+pub fn command_class(text: &[u8]) -> Class
+    ensures { result ≡ specs.class_of text.now }
+{
+    match words(text) {
+        None => Class::Unknown,
+        Some(argv) => judge(reading(argv.as_slice())),
+    }
+}
+
+// K3: the program.
+
+/// What main writes for its input: the class line for a mode byte and a text, or nothing.
+fn answer(input: &[u8]) -> &'static [u8]
+    ensures { result.now ≡ specs.answer input.now }
+{
+    match input.split_first() {
+        None => b"",
+        Some((&mode, text)) => {
+            if mode == b'b' {
+                class_line(command_class(text))
+            } else if mode == b'p' {
+                class_line(if inside(text) { Class::Inside } else { Class::Outside })
+            } else {
+                b""
+            }
+        }
+    }
+}
+
+const INPUT: u32 = 0;
+const OUTPUT: u32 = 1;
+
+/// Reads standard input to its end.
+#[partial]
+#[never_panics]
+fn read_input() -> Result<Vec<u8>, Errno>
+    always io { specs.Own (specs.OnlyReads io.old) io.log }
+    ensures io { elim result [ Ok input ↦ specs.HasRead io.old io.new input | Err _ ↦ specs.HasFailed io.new ] }
+{
+    let mut input: Vec<u8> = Vec::new();
+    let mut buffer = [0; 4096];
+    loop {
+        let count = io::read(INPUT, &mut buffer)?;
+        if count == 0 {
+            return Ok(input);
+        }
+        input = append(input, buffer.split_at(count).0);
+    }
+}
+
+/// Writes all of a line to standard output. A write may take only some of the bytes. Ok(true) when all is written;
+/// Ok(false) when a write wrote no byte, and it stopped there, as it would not end otherwise.
+#[partial]
+#[never_panics]
+fn write_all(line: &[u8]) -> Result<bool, Errno>
+    always io { specs.Own (specs.WritesStartOf io.old line.now) io.log }
+    ensures io {
+        elim result [
+          Ok done ↦ elim done [ true ↦ specs.HasWritten io.old io.new line.now | false ↦ specs.HasStopped io.new ]
+        | Err _ ↦ specs.HasFailed io.new ]
+    }
+{
+    let mut bytes = line;
+    while bytes.len() > 0 {
+        let written = io::write(OUTPUT, bytes)?;
+        if written == 0 {
+            return Ok(false);
+        }
+        bytes = bytes.split_at(written).1;
+    }
+    Ok(true)
+}
+
+/// K3. Exits 0 with a class; 1 for no mode byte or another first byte, with no output; 2 if a read or a write
+/// fails, or a write writes no byte.
+#[partial]
+#[never_panics]
+fn main() -> u8
+    always io { specs.Own specs.Classifying io.log }
+    ensures io { specs.Exits result (specs.all_calls io.log) }
+{
+    let Ok(input) = read_input() else {
+        return 2;
+    };
+    let line = answer(input.as_slice());
+    if line.len() == 0 {
+        return 1;
+    }
+    match write_all(line) {
+        Ok(true) => 0,
+        Ok(false) => 2,
+        Err(_) => 2,
+    }
+}

@@ -1,0 +1,4 @@
+# As Rattle's own .bazelrc: no network in the sandbox, and a strict environment for each action.
+build --incompatible_strict_action_env
+build --sandbox_default_allow_network=false
+test --test_output=errors

@@ -6,15 +6,16 @@
 // No model is called and no key is read: the provider replays synthetic fixtures (S356), and every key is generated here,
 // in a temporary folder, with the keyring anchors (S194, useTestAnchors), never in the owner's home. The folders are
 // removed when the process exits.
-import { generateKeyPairSync } from 'node:crypto';
+import { createHash, generateKeyPairSync } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { toolNames } from '../src/handlers/table.mjs';
 
 export { classOf, commandClass, words, render } from '../src/handlers/table.mjs';
+import { classWith } from '../src/handlers/table.mjs';
 
 export const MODULE_DIR = dirname(dirname(fileURLToPath(import.meta.url)));
 export const SYSTEM_PROMPT = join(MODULE_DIR, 'src', 'prompt', 'system.md');
@@ -208,6 +209,76 @@ function readAnswer(body) {
   }
 }
 
+// ── the proved classifier (R1.3, R1.6) ─────────────────────────────────────────────────────────────────────────
+
+/** R1.3: the SHA-256 of the binary of the Rattle spike's final proved build; the transport runs no other. */
+export const CLASSIFIER_SHA256 = '5ea7f0ca4745b1e00b6a64071aa2605fdb5a016eac82daaa4815858d0739d565';
+
+/** R1.3: where the spike's build instructions put the binary, two folders above this harness. */
+const DEFAULT_CLASSIFIER = join(MODULE_DIR, '..', '..', 'spikes', 'rattle-classifier', 'bin', 'dsh_classify');
+
+/** R1.3: a Windows path's place in WSL's default mounts, `X:\a\b` being `/mnt/x/a/b`. */
+function inDistro(file) {
+  const m = /^([A-Za-z]):[\\/](.*)$/.exec(resolve(file));
+  if (!m) throw new Error(`R1.3: ${file} is not on a drive WSL mounts`);
+  return `/mnt/${m[1].toLowerCase()}/${m[2].replace(/\\/g, '/')}`;
+}
+
+/**
+ * R1.3: one run of the binary at `file` (default: DSH_CLASSIFIER, then the spike's bin folder). Its digest is checked
+ * first, on every run. The mode byte and the text, in UTF-8, go to its standard input; its standard output comes back
+ * when it exits 0. Anything else rejects, and runs nothing when the file is missing or not the pinned one.
+ */
+export async function runClassifier(mode, text, file) {
+  const path = file ?? (process.env.DSH_CLASSIFIER || DEFAULT_CLASSIFIER);
+  let bytes;
+  try {
+    bytes = readFileSync(path);
+  } catch (err) {
+    throw new Error(`R1.3: no classifier binary at ${path} (${err.code ?? err.message}); set DSH_CLASSIFIER or build it into the spike's bin folder`);
+  }
+  const digest = createHash('sha256').update(bytes).digest('hex');
+  if (digest !== CLASSIFIER_SHA256) throw new Error(`R1.3: the classifier binary at ${path} has the SHA-256 ${digest}, not the pinned ${CLASSIFIER_SHA256}; it is not run`);
+  let command;
+  let args;
+  if (process.platform === 'linux') {
+    command = resolve(path);
+    args = [];
+  } else if (process.platform === 'win32') {
+    const distro = process.env.DSH_CLASSIFIER_DISTRO;
+    command = 'wsl.exe';
+    args = [...(distro ? ['-d', distro] : []), '--exec', inDistro(path)];
+  } else {
+    throw new Error(`R1.3: no transport runs the classifier binary on ${process.platform}`);
+  }
+  return new Promise((done, fail) => {
+    const child = spawn(command, args, { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+    const out = [];
+    const timer = setTimeout(() => {
+      child.kill();
+      fail(new Error('R1.3: the classifier binary did not end within 60 seconds'));
+    }, 60_000);
+    child.stdout.on('data', (b) => out.push(b));
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      fail(new Error(`R1.3: the classifier binary did not start: ${err.message}`));
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (code === 0) done(Buffer.concat(out).toString('latin1'));
+      else fail(new Error(`R1.3: the classifier binary exited with ${code}`));
+    });
+    // A binary that ends before it has read all of its input closes the pipe; its exit code says what happened.
+    child.stdin.on('error', () => {});
+    child.stdin.end(Buffer.concat([Buffer.from(String(mode), 'utf8'), Buffer.from(String(text), 'utf8')]));
+  });
+}
+
+/** R1.6: the class the certified handler gives a call text, with the binary run by the host's transport. */
+export function classifyCall(text, { classifier } = {}) {
+  return classWith(text, (mode, t) => runClassifier(mode, t, classifier));
+}
+
 // ── the harness ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 const TERMINAL = new Set(['Done', 'Stopped']);
@@ -238,7 +309,7 @@ function recordedEntries(fixtures, taskDigest) {
 export async function openHarness(name, options = {}) {
   const {
     answers = [], childAnswers = [], files = {}, preset = 'standard', plan = false, provider: model = 'main',
-    policy = 'shipped', sign = true, escalationTimeoutMs = 60_000,
+    policy = 'shipped', sign = true, escalationTimeoutMs = 60_000, classifier,
   } = options;
   if (!['shipped', 'writes-allowed'].includes(policy)) throw new Error(`no policy variant named ${policy}`);
   if (!Object.hasOwn(PRESETS, preset)) throw new Error(`no preset named ${preset}`);
@@ -260,6 +331,8 @@ export async function openHarness(name, options = {}) {
 
   // A7: the in-memory workspace stands in for the container. Each operation is recorded before it is applied.
   const exec = (command, args) => {
+    // R1.3: the proved classifier, checked by digest before every run. It is not a tool, so not in toolRuns.
+    if (command === 'dsh-classify') return runClassifier(args[0], args[1], classifier);
     const text = args[0];
     const call = JSON.parse(text);
     const who = childTexts.has(text) ? 'child' : 'session';

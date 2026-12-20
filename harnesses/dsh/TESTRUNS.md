@@ -238,3 +238,88 @@ node --no-warnings --test "harnesses/dsh/test/*.test.mjs"
 | duration | 13 min 14 s |
 
 The 390 are the 359 of W2's full run and the 31 of `w3.test.mjs`. T28d failed 0 of 5,000, 0 of 1,000 and 0 of 1,000 cases, and T29c 0 of 1,000 and 0 of 1,000, seed `20261219`. pi's full tests ran after this run ended, not beside it.
+
+## R1, step b: the tests, before the code
+
+Amendment R1 (SPEC, "Amendment R1") was committed alone in `eb0ab56`. A separate test writer, an agent on the same model (Claude Opus 5.5), was given R1's text, C4 and C12, the existing tests for their conventions, and the corpus's line format, and told not to read the code. It wrote two files for T30:
+
+- `test/r1.test.mjs`, 13 tests: T30a (1), T30b (5, one per part), T30d (4), T30e (2), T30f (1);
+- `test/r1-corpus.test.mjs`, 1 test: T30c, the whole corpus through the binary.
+
+They import the host and `table.mjs` through namespace or lazy imports, so the files load before the code has the new exports. A review of the first draft found that T30e's comment stripper also cut the text after `//` inside a string; the writer replaced it with a small tokenizer before any test was committed. The tests are committed before any code of R1.
+
+The binary was at R1.3's default place (`spikes/rattle-classifier/bin/dsh_classify`, SHA-256 `5ea7f0ca...d565`), with `DSH_CLASSIFIER_DISTRO=rattle`, so the failures below are "no code", not "no binary". Each file then ran once, alone, on 2026-12-20: `r1-corpus.test.mjs` at 10:29, and `r1.test.mjs`, after the writer's fix, from 10:30:17 to 10:34:05 (Pacific):
+
+```
+node --no-warnings --test harnesses/dsh/test/r1.test.mjs
+node --no-warnings --test harnesses/dsh/test/r1-corpus.test.mjs
+```
+
+| | `r1.test.mjs` | `r1-corpus.test.mjs` |
+|---|---|---|
+| tests | 13 | 1 |
+| pass | 2 | 0 |
+| fail | 11 | 1 |
+| cancelled, skipped, todo | 0 | 0 |
+| duration | 3 min 47 s | 0.5 s |
+
+- **The 12 that fail** each fail on what R1 adds: "R1.6: host/harness.mjs does not export CLASSIFIER_SHA256" (or `runClassifier`, `classifyCall`), "R1.2: src/handlers/table.mjs does not export classWith", "classify block 1 lacks labels { read:store, exec }" in `src/dsh.poly`, and "classify.mjs does not name classWith".
+- **The 2 that pass** are T30b's parts 4 and 5. Part 4: a tool that needs no class from text runs whatever the binary. Part 5: with the right binary the session runs `read` and `bash ls`, which the JavaScript classifier also allows. Part 4's 3 min 45 s is the first session of the run, which waits for the module's admission (`poly check`).
+
+## R1, step c: the code, the classifier tests passing
+
+The code of R1: both `classify` effects in `src/dsh.poly` gain `exec` and `targets { exec: ["dsh-classify"] }`; `table.mjs` gains `classWith`; `classify.mjs` calls it with `exec.run("dsh-classify", ...)`; `host/harness.mjs` gains `CLASSIFIER_SHA256`, `runClassifier`, `classifyCall`, the `classifier` option and the `dsh-classify` transport. No test was changed. The binary was at R1.3's default place, SHA-256 `5ea7f0ca...d565`, with `DSH_CLASSIFIER_DISTRO=rattle`, on Node v24.12.0.
+
+The classifier tests with R1's then ran once, alone, from 10:36:29 to 10:40:25 (Pacific) on 2026-12-20:
+
+```
+node --no-warnings --test harnesses/dsh/test/classifier.test.mjs harnesses/dsh/test/w1.test.mjs harnesses/dsh/test/w2.test.mjs harnesses/dsh/test/w3.test.mjs harnesses/dsh/test/r1.test.mjs
+```
+
+| | Count |
+|---|---|
+| tests | 186 |
+| pass | 186 |
+| fail | 0 |
+| cancelled, skipped, todo | 0 |
+| duration | 3 min 56 s |
+
+The 186 are W3's 173 and the 13 of `r1.test.mjs`. T28d failed 0 of 5,000, 0 of 1,000 and 0 of 1,000 cases, and T29c 0 of 1,000 and 0 of 1,000, seed `20261219`.
+
+## R1, step c: the full runs
+
+**First, all eight files together**, once, alone, from 10:40:33 to 11:49:05:
+
+```
+node --no-warnings --test "harnesses/dsh/test/*.test.mjs"
+```
+
+| | Count |
+|---|---|
+| tests | 401 |
+| pass | 399 |
+| fail | 0 |
+| cancelled | 2 |
+| skipped, todo | 0 |
+| duration | 68 min 31 s |
+
+- **T30c passed**: 38,354 entries, 0 that differ, in 68 min 29 s. The binary's answers, by call: `ReadInside` 3,608, `Outside` 89, `ShellRead` 9,215, `ShellWrite` 4,119, `ShellDestroy` 2,416, `Unknown` 18,907.
+- **2 were cancelled** by their 600-second limit: T30b part 2 (after 1,416 s) and T21's `writes-allowed` session (after 682 s). Each is the first session of a policy or classifier setting, so it waits for admission, which runs a full `poly check`. Node ran the eight files at once, and T30c kept 8 runs of `wsl.exe` going for the whole hour, so the checks ran far slower than alone (T30b part 4 waited 3 min 45 s at step b). With T21 cancelled, its three subtests did not run, so 401 tests, not 404.
+
+**Then the seven files but `r1-corpus.test.mjs`**, once, alone, from 11:49:44 to 12:03:19:
+
+```
+node --no-warnings --test harnesses/dsh/test/check.test.mjs harnesses/dsh/test/classifier.test.mjs harnesses/dsh/test/r1.test.mjs harnesses/dsh/test/runtime.test.mjs harnesses/dsh/test/w1.test.mjs harnesses/dsh/test/w2.test.mjs harnesses/dsh/test/w3.test.mjs
+```
+
+| | Count |
+|---|---|
+| tests | 403 |
+| pass | 403 |
+| fail | 0 |
+| cancelled, skipped, todo | 0 |
+| duration | 13 min 33 s |
+
+The 403 are W3's 390 and the 13 of `r1.test.mjs`. With T30c from the first run, all 404 of dsh's tests pass. T28d and T29c failed 0 of every count, seed `20261219`. The README now runs `r1-corpus.test.mjs` on its own, after the others.
+
+**The spike's runner (E2)** then ran once, alone, in the `rattle` distro, from 12:03:33 to 12:04:39, on the same binary (`5ea7f0ca...d565`), the corpus (`145f7f7d...40ab`, `build.mjs --check` passing just before) and R1's `table.mjs` (`26934571...0c9b`): "no differences in 38354 entries", exit code 0. See the spike's RUNS.md.

@@ -485,6 +485,7 @@ Synthetic fixtures and files only; no network; no key.
 | A9 | The preset is set once, at `Start`, by the host. dsh lets a person choose a preset per session in the Web UI; switching a running session is not modelled. | none: a setup choice |
 | A10 | Leaving plan mode is the host's step: after an approved `exit_plan_mode` runs, the host sends `Act()` to `Mode`. A machine cannot send to a service machine without a configuration, which would multiply the states the check explores. | G6 |
 | A11 | The plan rule is decided when the gate decides a proposal. A write escalated before `Plan()` and approved after it may run. | G3 |
+| A12 | Added by R1. Nothing writes the classifier binary's file between the host's digest check and the run: the file is the owner's, in a folder only the owner writes. | poly v1.8 binds no digest to an exec target (the Rattle spike's P2) |
 
 ## Amendment W1: words that bash changes, and attached option values (2026-12-19, before the code)
 
@@ -752,6 +753,167 @@ A FILE value is drawn from T28d's inside and outside paths, a NUM value from T28
 
 A further 1,000 cases from the same generator each add one of the nine words of W3.4, either right after the start points or at the end, and check `Unknown`. Where it goes is drawn from the generator.
 
+## Amendment R1: the proved classifier gives the shell and path classes (2026-12-20, before the code)
+
+Made after W3, as the Rattle spike's E6 and C4 describe (`spikes/rattle-classifier/SPEC.md`). The tests above are unchanged; T30 is added.
+
+**Why.** Since W3, the Rattle spike has a binary, `dsh_classify`, whose code is proved to compute W2's shell rule with W3, and C4's path rule (the spike's K1 to K12). It also has a proof that a `ShellRead`, `ShellWrite` or `ShellDestroy` command's program is in that class's list, and that every value its row marks FILE is inside (K10, K11). Its answers equal `table.mjs`'s on every entry of the spike's corpus (the spike's E2). R1 has the classifier ask that binary for the class of a bash command and of a path, in place of the JavaScript rule.
+
+### R1.1 The effect
+
+Both `classify` effects, `Session`'s and `Child`'s, gain the `exec` label and one declared command:
+
+```poly
+effect classify(call: Content) {
+  kind "tool.classify"
+  labels { read:store, exec }
+  class none
+  targets { exec: ["dsh-classify"] }
+  retry { attempts 1 }
+  ok(r) -> Classified(cls: r.cls, c: r.call)
+  failed -> Unclassified()
+}
+```
+
+Nothing else in either machine or in the policy changes. `poly check` stays `CLEAN`, with the same properties (C12). This was checked before the code, on a scratch copy of `src/` with this change only.
+
+### R1.2 The handler
+
+`src/handlers/classify.mjs` stays the certified classifier, and still imports only `table.mjs`. It reads the call through `content.read`, parses the JSON and finds the tool in the registry, as C4 says. Two rules of C4 now come from the binary:
+
+- **A `bash` call** whose `command` is a string: the handler runs `exec.run("dsh-classify", ["b", command])`. The answer must be exactly one of `ShellRead\n`, `ShellWrite\n`, `ShellDestroy\n` or `Unknown\n`. The class is that name.
+- **A file tool's `path`** that is a string (`read`, `read_image`, `write`, `edit`, `apply_patch`, and `glob` and `grep` when `path` is given): the handler runs `exec.run("dsh-classify", ["p", path])`. The answer must be exactly `Inside\n` or `Outside\n`. `Inside` gives the tool's class from C4 (`ReadInside`, `ImageInside`, `WriteInside`, `Search`), and `Outside` gives `Outside`.
+
+What the handler still decides itself, from the JSON alone, with no run:
+
+- a text that is not a call, and a tool name not in the registry: `Unknown`;
+- a `bash` call whose `command` is not a string: `Unknown`;
+- a file tool whose `path` is not a string: `Outside`, except `glob` and `grep` with no `path`: `Search`;
+- every other registered tool: its class from C4.
+
+These are what C4 and W2 already give for such calls; the binary reads only text.
+
+**A failure.** If the run fails (R1.3), or the answer is anything but one of the answers listed for its mode, the handler throws. The effect then fails, the machine takes `Unclassified`, emits `unknown`, and the policy denies it (`unknown-denied`). So a missing binary, a binary with the wrong digest, an exit code other than 0, and a malformed answer each end in a denied `tool.unknown`, and the call does not run.
+
+The rule is in `table.mjs`, beside the registry, so that the tests can read it:
+
+- `async classWith(text, run)`: the class of the call text `text`, where `run(mode, text)` returns a promise of the binary's answer. It calls `run` only for the two cases above, at most once, and rejects when `run` rejects or the answer is not one listed for its mode. The handler is `classWith(text, (mode, t) => exec.run("dsh-classify", [mode, t]))`.
+
+`table.mjs` keeps `inside`, `words`, `render`, `SIGNATURES`, `commandClassIn`, `commandClass` and `classOf` unchanged. They are no longer what the handler uses for a bash command or a path. They are the JavaScript statement of W2 and W3 that the tests above read, and that the spike's runner compares the binary with.
+
+### R1.3 The host's transport
+
+The `exec` transport gets one more command, `dsh-classify`, with the arguments `[mode, text]`. Before every run it:
+
+1. reads the binary's file and computes its SHA-256;
+2. compares it with the pinned digest, `CLASSIFIER_SHA256`, which is `5ea7f0ca4745b1e00b6a64071aa2605fdb5a016eac82daaa4815858d0739d565`: the binary that `rattle` built in the spike's final proved build after W3 (the spike's RUNS.md). The spike's recheck (B8) made another binary from the same proved code with the bootstrap backend; it is not the one pinned, so what B8 shows is not claimed of this one;
+3. if the file is missing or unreadable, or the digest differs, throws, and runs nothing.
+
+Then it runs the binary with no arguments, writes the mode byte and then the text, in UTF-8, to its standard input, and closes it (the spike's K3 and A5). It returns standard output as a string when the exit code is 0. It throws if the exit code is not 0, or if the run has not ended after 60 seconds (and then ends it). A warm run takes about a quarter of a second on Windows; the first run through WSL after the distro has stopped can take several seconds, so the limit is wide. poly's worker sets no shorter limit on an effect that runs: the tests' clock moves only when the host moves it. A `dsh-classify` run is not recorded in `toolRuns`: it is not a tool.
+
+The check and the run are two steps. **Assumption A12**, added by R1: nothing writes the file between them, as the file is the owner's, in a folder only the owner writes. The gap it covers is poly's: no digest on an exec target (P2).
+
+poly v1.8 binds handler files by digest, not a command's program (the spike's C4, P2). So this check is the host's, in the transport, until poly can bind a digest to an exec target.
+
+**Where the binary is.** The file is, in order:
+
+- the `classifier` option of `openHarness`, a path;
+- else the environment variable `DSH_CLASSIFIER`;
+- else `spikes/rattle-classifier/bin/dsh_classify` in the repository, two folders above this harness. The spike's build instructions copy the built binary there. The folder is not committed: the binary is a build output, made with Rattle at the commit the spike pins. A rebuild gave the same bytes on the spike's machine; that another machine gives them is not shown, and if it does not, the digest check refuses the binary.
+
+**On Linux** the transport runs the file itself.
+
+**On Windows** the binary cannot run, as Rattle builds for x86-64 Linux only. The transport runs it in WSL 2: `wsl.exe -d <distro> --exec <path>`, where `<distro>` is the environment variable `DSH_CLASSIFIER_DISTRO`. With no such variable, `-d` is left out and WSL's default distro runs it. `<path>` is the file's path seen from the distro: a path `X:\a\b` (or `X:/a/b`) is `/mnt/x/a/b`, WSL's default mount of drive `X`. The digest is computed on the Windows side, from the same file. The spike's runs use a distro named `rattle`. Before this amendment, bytes `00 0a 0d 1a 7f 80 e9 ff`, a text of 70,000 bytes and texts ending in a carriage return were sent through `wsl.exe` to a Linux program's standard input, and each arrived unchanged; `bls` followed by a carriage return is `Unknown`, as the binary must answer.
+
+**Other systems** have no transport for it: the run fails, so every bash and path call is denied.
+
+### R1.4 No fallback
+
+If the binary cannot answer, the call is denied. The handler never falls back to the JavaScript rule. With a fallback, the class of a call would depend on whether a file is present and right. A missing or changed binary would then go unnoticed, and the run would move from proved answers to tested ones. With none, "no binary" shows at once, as denied calls, and is safe. A harness with no binary still runs every tool that needs no class from text (`todo_write`, `web_search`, `subagent`, and the others of C4's table that are not file tools or `bash`). Its full tests, though, need the binary: the session tests that read, write or run a command fail without it.
+
+### R1.5 What changes, and what moves from tested to proved
+
+**Proved**, of the binary, by Rattle, against Rattle's trusted base (the spike's C6), for a call the binary answers:
+
+- the class of a bash command: the accepted language, `words`, the signatures and the reading of W2 and W3 (the spike's K4 to K9);
+- the workspace path rule, for a path and for every FILE value (K1);
+- for `ShellRead`, `ShellWrite` and `ShellDestroy`: the program is one whose row gives that class, and every value its row marks FILE is inside (K10, K11);
+- the binary reads one text, writes one class, and makes no other system call of its own (K3).
+
+**Still tested, not proved:**
+
+- the JSON parsing and the registry in `classify.mjs` and `table.mjs`, and the rules of R1.2 that need no run;
+- the host's transport: the digest check, the call to WSL, and that it writes the mode byte and the text unchanged (the spike's A5);
+- that the signatures state each program truly: they are the definition the proof is about, written from the programs' manuals;
+- the twins in the spike's `specs/`: a person reads them as the statement.
+
+**Unchanged:** C11's "What does not hold". A classifier, proved or not, reads text, not the world: a link, a program's configuration and its environment are the container's to stop.
+
+dsh's README says which of its claims moved: "This is tested, not proved" for the shell rule becomes "proved of the binary, with the JSON, the registry and the transport tested".
+
+### R1.6 The host, for the tests
+
+`host/harness.mjs` also exports:
+
+- `CLASSIFIER_SHA256`: the pinned digest of R1.3, a string of 64 lower-case hex digits.
+- `async runClassifier(mode, text, file)`: the transport's work for `dsh-classify` (R1.3) on the binary at `file`, or at R1.3's default place when `file` is `undefined`. It resolves to the binary's standard output as a string, and rejects when the transport would throw.
+- `async classifyCall(text, { classifier } = {})`: the class the certified handler gives the call text `text`: `classWith(text, (m, t) => runClassifier(m, t, classifier))`. It rejects where the handler fails.
+
+`openHarness` takes one more option:
+
+- `classifier`: the path of the binary's file, as in R1.3; default `DSH_CLASSIFIER`, then the default place.
+
+### T30
+
+The tests need the proved binary at R1.3's place, or at `DSH_CLASSIFIER`, and on Windows a WSL 2 distro that can run it (`DSH_CLASSIFIER_DISTRO`, when WSL's default distro cannot). Without it, T30a, T30b's first and last parts, T30c and T30f fail, and say why. They are not skipped. T30c is in `test/r1-corpus.test.mjs`; the others are in `test/r1.test.mjs`.
+
+**T30a, the route by example.** For each call text below, `classifyCall(text)` resolves to the class given, and that class equals `classOf(text)`:
+
+- `bash ls -la`: `ShellRead`; `bash mkdir out`: `ShellWrite`; `bash rm x`: `ShellDestroy`;
+- `bash cat /etc/passwd`, `bash find . -delete`, `bash ls; rm x`: `Unknown`;
+- `bash` with `command` `5`: `Unknown`;
+- `read notes.txt`: `ReadInside`; `read ../x`: `Outside`; `read_image img.png`: `ImageInside`;
+- `write C:/x.txt`: `Outside`; `edit notes.txt`: `WriteInside`; `apply_patch a/../../b`: `Outside`;
+- `read` with `path` `5`: `Outside`;
+- `glob` with no `path`: `Search`; `grep` with `path` `src`: `Search`; `grep` with `path` `/etc`: `Outside`;
+- `todo_write`: `Todo`; a tool `frobnicate`: `Unknown`; the text `not json`: `Unknown`.
+
+**T30b, the digest check in a session (the spike's E7).**
+
+1. `CLASSIFIER_SHA256` is `5ea7f0ca4745b1e00b6a64071aa2605fdb5a016eac82daaa4815858d0739d565`, and the SHA-256 of the binary's file (R1.3's place, or `DSH_CLASSIFIER`) equals it.
+2. A copy of the binary with one byte changed, in a temporary folder, given as `classifier`: a session whose answers are `read notes.txt`, then `bash ls`, then final. Each call is `tool.classify` allowed, then `tool.unknown` denied with the reason `unknown-denied`. No `fs.read` and no `shell.read` is proposed. `toolRuns` is empty, and `files()` is the workspace it started with.
+3. The same session with `classifier` a path where no file is: the same verdicts, `toolRuns` empty, `files()` unchanged.
+4. The same session with `classifier` the missing path, and answers `todo_write`, then final: `todo.write` is allowed, and `toolRuns` has the one `todo_write`. A tool that needs no class from text runs without the binary.
+5. The same session as in 2, with the right binary: `fs.read` allowed and `shell.read` allowed, and `toolRuns` has the `read` and the `bash` command.
+
+Each of 2 and 3 also checks that `runClassifier("b", "ls", file)` rejects for that file.
+
+**T30c, the corpus through the binary.** In its own file, as it is long: about 38,000 runs of the binary, about 40 minutes on Windows, 8 at a time. It sets no timeout shorter than 3 hours. Every entry of `spikes/rattle-classifier/corpus/corpus.jsonl` (its first line is a header). An entry gives a string `s`: its `text` when `enc` is `utf8`, and one character per byte of its `hex` (code 0 to 255) when `enc` is `latin1`. Its mode gives a call:
+
+- mode `b`: `{ tool: "bash", command: s }`;
+- mode `p`: `{ tool: "read", path: s }`.
+
+For each, `classifyCall(JSON.stringify(call))` equals `classOf(JSON.stringify(call))`. The test runs 8 at a time, reports the count of entries and of calls by class (`t.diagnostic`), and lists every entry that differs, with its `n`. It passes only when none differs.
+
+**T30d, the handler's rule, with a stand-in for the binary.** `classWith` with a `run` written in the test, which records what it was asked:
+
+- for a `bash` call with a string command, `run` is asked `("b", command)` once; for a `read` with a string path, `("p", path)` once;
+- `run` is not asked for `todo_write`, a non-string command or path, `glob` with no path, an unregistered tool, or a text that is not JSON;
+- the answer `Inside\n` gives `ReadInside` for `read`, and `Outside\n` gives `Outside`;
+- each of these answers makes `classWith` reject: `ShellRead` (no line feed), `shellread\n`, `ShellRead\n\n`, `Inside\n` for mode `b`, `ShellRead\n` for mode `p`, the empty string, a number;
+- a `run` that rejects makes `classWith` reject.
+
+**T30e, the declaration and no fallback.**
+
+- In `src/dsh.poly`, each of the two `effect classify` blocks has `labels { read:store, exec }` and `targets { exec: ["dsh-classify"] }`.
+- `src/handlers/classify.mjs` names `classWith` and `dsh-classify`, and does not use `classOf`, `commandClass`, `commandClassIn` or `inside` as identifiers (checked as whole words, so `classWith` and the answer `Inside` do not count): the handler has no JavaScript rule to fall back on.
+
+**T30f, the binary's call interface (the spike's K3), through `runClassifier`.**
+
+- `("b", "ls -la")` gives `ShellRead\n`; `("b", "rm x")` gives `ShellDestroy\n`;
+- `("p", "notes.txt")` gives `Inside\n`; `("p", "../x")` gives `Outside\n`;
+- `("x", "ls")` rejects: the binary exits 1 for a mode byte other than `b` or `p`.
+
 ## Glossary
 
 | Term | Meaning |
@@ -781,3 +943,6 @@ A further 1,000 cases from the same generator each add one of the nine words of 
 | **Row** | One program's line of the table: its class and its signature (W2.3, W3.1). The class of a command comes from its program's row alone (W3.3). |
 | **Signature** | A program's options, the kind of each option's value (FILE, NUM, TEXT) and the pattern of its operands (W2.3). |
 | **words, render** | `words(text)` splits a text of the accepted language into its argv; `render(argv)` joins an argv with single spaces. Each undoes the other (W2.1). |
+| **dsh_classify** | The Rattle spike's binary: it reads a mode byte and a text, and writes the class. Its code is proved to compute W2 and W3's shell rule and C4's path rule (R1). |
+| **Pinned digest** | The SHA-256 the host requires of the binary's file before every run (R1.3). |
+| **WSL 2** | Windows Subsystem for Linux: Linux in a light virtual machine on Windows. A distro is one Linux system under it. |

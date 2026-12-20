@@ -1,6 +1,9 @@
-// The plugin registry and the classifier table (SPEC C4, C11, W2, W3). The classifier imports it, so admission hashes it into the
+// The plugin registry and the classifier table (SPEC C4, C11, W2, W3, R1). The classifier imports it, so admission hashes it into the
 // certificate and the runtime refuses a changed copy (PT6.5, S142): the table is part of the checked build. The machine
-// proves what follows from each class; that the class is right is this table's (assumption A2, gap G2).
+// proves what follows from each class; that the class is right is this table's (assumption A2, gap G2). Since R1 the
+// certified classifier uses classWith: a bash command's class and a path's place come from the proved binary, and the
+// rest of the table (the JSON and the registry) stays here. classOf and commandClass are W2 and W3's statement in
+// JavaScript, which the tests and the Rattle spike's runner compare the binary with.
 
 /** The workspace path rule (C4, Pi's): a non-empty relative path with no `..` segment, not rooted, not under `~`, no drive. */
 export function inside(path) {
@@ -231,6 +234,44 @@ export function classOf(text) {
   if (!call || typeof call !== 'object' || Array.isArray(call) || typeof call.tool !== 'string') return 'Unknown';
   const entry = BY_NAME.get(call.tool);
   return entry ? entry.of(call) : 'Unknown';
+}
+
+/** R1.2: the answers the proved binary may give, by mode, each with its line feed. */
+const ANSWERS = {
+  b: new Set(['ShellRead\n', 'ShellWrite\n', 'ShellDestroy\n', 'Unknown\n']),
+  p: new Set(['Inside\n', 'Outside\n']),
+};
+
+/** R1.2: one run of the binary through `run`, and its answer's name; rejects on an answer not listed for the mode. */
+async function ask(run, mode, text) {
+  const answer = await run(mode, text);
+  if (typeof answer !== 'string' || !ANSWERS[mode].has(answer)) {
+    throw new Error(`R1.2: the answer ${JSON.stringify(answer)} is not one the binary gives for mode ${mode}`);
+  }
+  return answer.slice(0, -1);
+}
+
+/** R1.2: a file tool's class, from the binary's answer for its path. A path that is not a string is Outside. */
+async function pathClass(entry, path, run) {
+  if (typeof path !== 'string') return 'Outside';
+  return (await ask(run, 'p', path)) === 'Inside' ? entry.cls : 'Outside';
+}
+
+/**
+ * R1.2: the class of a call text, where `run(mode, text)` gives the proved binary's answer. The JSON and the registry
+ * are read here; a bash command's class and a path's place come from `run` alone, asked at most once. No answer, or a
+ * malformed one, rejects: the classifier then fails, and the call is denied as unknown.
+ */
+export async function classWith(text, run) {
+  let call;
+  try { call = JSON.parse(text); } catch { return 'Unknown'; }
+  if (!call || typeof call !== 'object' || Array.isArray(call) || typeof call.tool !== 'string') return 'Unknown';
+  const entry = BY_NAME.get(call.tool);
+  if (!entry) return 'Unknown';
+  if (entry.tool === 'bash') return typeof call.command === 'string' ? ask(run, 'b', call.command) : 'Unknown';
+  if (entry.plugin === 'dsh-tool-fs') return pathClass(entry, call.path, run);
+  if (entry.plugin === 'dsh-tool-fs-search') return call.path === undefined ? entry.cls : pathClass(entry, call.path, run);
+  return entry.cls;
 }
 
 /** C5: the classes each preset offers directly, which give the tool names the host lists in the context. */

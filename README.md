@@ -8,7 +8,7 @@ Agent harnesses written in poly. A harness is the program around a model that ru
 |---|---|---|---|---|
 | [core-loop](harnesses/core-loop) | The smallest loop: a model call, one tool, a turn bound and a budget. | 858 | 7 | 24 of 24 pass |
 | [pi](harnesses/pi) | A rebuild of Pi, a minimal coding agent: four tools and a certified classifier for them. | 6,612 | 15 | 213 of 213 pass |
-| [dsh](harnesses/dsh) | A rebuild of DeepSeek Harness: four presets, a plugin registry, plan mode and subagents. | 3,218 | 33 | 390 of 390 pass |
+| [dsh](harnesses/dsh) | A rebuild of DeepSeek Harness: four presets, a plugin registry, plan mode and subagents. | 3,218 | 33 | 404 of 404 pass |
 
 The numbers come from each harness's README:
 
@@ -26,6 +26,23 @@ Each harness has:
 - `host/`: the test host;
 - `test/`: the tests;
 - `README.md`: what is checked, and what poly could not express.
+
+## The proved classifier
+
+dsh's classifier asks a binary for the class of a shell command and for the place of a path. The binary, `dsh_classify`, is written in [Rattle](https://github.com/anthropics/rattle), and its code is proved to compute dsh's rule: the small command language, how a command splits into words, each program's signature, the class, and the workspace path rule. It is also proved that a command classed as a read, a write or a destroy runs a program of that class, and that every value its signature marks as a file is inside the workspace. The spike that built it is in [spikes/rattle-classifier](spikes/rattle-classifier): its SPEC, its runs, the crate with its specs, code and proofs, and a corpus of 38,354 inputs on which the binary and dsh's JavaScript table agree.
+
+dsh's host checks the binary's SHA-256 before every run, and refuses any other. There is no fallback: without the binary, every shell and path call is denied, and dsh's session tests fail. The binary is a build output and is not in this repository.
+
+**Rebuilding it.** Rattle runs on x86-64 Linux (on Windows, in a WSL 2 distro).
+
+1. Clone Rattle at commit `3237c1496bb7566637d2bacf51c67d8c984d4e56` and bootstrap it as its README says. The spike's `RUNS.md` lists the steps and versions used.
+2. In `spikes/rattle-classifier/crate/MODULE.bazel`, set the `path` of `local_path_override` to your checkout's `rattle` folder.
+3. In `spikes/rattle-classifier/crate`, run `bazel build //:dsh_classify`. The build checks every proof; it took about 6 minutes on 12 threads.
+4. Copy `bazel-bin/dsh_classify` to `spikes/rattle-classifier/bin/dsh_classify`, or set `DSH_CLASSIFIER` to its path. On Windows, set `DSH_CLASSIFIER_DISTRO` to the distro that runs it.
+
+The pinned digest is `5ea7f0ca4745b1e00b6a64071aa2605fdb5a016eac82daaa4815858d0739d565`. A clean rebuild gave the same bytes on the machine that built it; another machine is not shown to. If your build differs, dsh refuses it. You can then pin your own digest in `harnesses/dsh/host/harness.mjs` (`CLASSIFIER_SHA256`), after the spike's runner finds no difference on the corpus (`node spikes/rattle-classifier/runner/run.mjs --binary PATH`).
+
+What stays tested, not proved: the JSON and the tool registry around the binary, the host's transport, and that each signature states its program truly.
 
 ## How they were written
 
@@ -51,15 +68,16 @@ Then, in this repository:
 npm run test:core-loop
 npm run test:pi
 npm run test:dsh
+npm run test:dsh-corpus
 ```
 
-No package is installed. No model is called and no key is needed: a recorded provider gives the model's answers, and the keys are made for each run in a temporary folder, then removed. The tests that run `poly check` take several minutes each.
+No package is installed. No model is called and no key is needed: a recorded provider gives the model's answers, and the keys are made for each run in a temporary folder, then removed. The tests that run `poly check` take several minutes each. dsh's tests need the classifier binary (see "The proved classifier" above); `test:dsh-corpus` runs it on 38,354 inputs and takes up to an hour, so run it on its own.
 
 ## What a check proves, and what it does not
 
 A check proves what follows from each machine and policy, over every state it can reach. Some things are tested, not proved. Each harness names these as assumptions, and each assumption names a gap in [docs/gaps.md](docs/gaps.md). Two matter most:
 
-- **The classifier is the trust.** A policy cannot read a path or a command. A certified table gives each call a class, and the tests show that the classes are right.
+- **The classifier is the trust.** A policy cannot read a path or a command. A certified classifier gives each call a class. In pi the tests show that the classes are right. In dsh the shell and path classes come from a proved binary (above); the rest is tested.
 - **The container is the boundary.** A classifier reads the text of a command, not the world it runs in. A symbolic link, or a program that runs other programs from its configuration, can pass it. On a real host, run every command in a container whose only mount is the workspace.
 
 ## Rebuilt from public documents
@@ -86,8 +104,10 @@ Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
 | **Fixture** | A model answer written for a test. |
 | **Gate** | The runtime's policy check before every effect. |
 | **Harness** | The program around a model that runs its tool calls. |
+| **Pinned digest** | The SHA-256 dsh's host requires of the classifier binary before every run. |
 | **poly** | The language these harnesses are written in, and its checker and runtime. |
 | **Policy** | The rules the gate applies: allow, deny or escalate. |
+| **Rattle** | A language and prover for programs whose code is proved to meet a specification. |
 | **Recorded provider** | poly's model stub. It replays fixtures and calls no model. |
 | **SPEC** | A harness's specification, written before its tests and code. |
 | **Workspace** | The folder the file tools may touch. |

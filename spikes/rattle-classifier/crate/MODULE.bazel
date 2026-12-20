@@ -1,0 +1,10 @@
+"""The Rattle spike's crate, dsh_classify, in a Bazel module of its own (SPEC C7, B7), as Rattle's tests/outside shows."""
+
+module(name = "dsh_classify")
+
+bazel_dep(name = "rattle")
+local_path_override(
+    module_name = "rattle",
+    # The checkout of B4, on the rattle distro's own disk.
+    path = "/home/rattle/src/rattle/rattle",
+)

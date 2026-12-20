@@ -22,3 +22,9 @@ harnesses run on poly (github.com/cognitive-fab/poly, Apache-2.0), which the
 user clones and builds beside this repository. poly vendors engines under their
 own licences, some of them BUSL-1.1; read poly's NOTICE before using a harness
 in production.
+
+spikes/rattle-classifier holds a crate that is built with Rattle
+(github.com/anthropics/rattle, Apache-2.0, Anthropic). No Rattle source is
+copied into this repository: the crate names a checkout of Rattle that the
+user clones and bootstraps beside it. Its Bazel files follow the layout of
+Rattle's tests/outside example, written anew.

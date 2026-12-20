@@ -1,0 +1,102 @@
+-- Each loop's invariant. Most say that the twin of the rest of the loop, from the state so far, is the twin of all
+-- of it, from the state at the start.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.dsh_classify.crate.given use
+    after_eq-given, after_flags-given, append-given, before_eq-given, copy-given, has_byte-given,
+    has_dot_dot-given, in_language-given, is_number-given, is_word-given, of_kind-given, read-given,
+    read_input-given, render-given, same-given, values_ok-given, words-given, write_all-given
+use Rattle.dsh_classify.specs as specs
+from native.List use length
+from std.Bool use false, true, ◌&&◌
+from std.List use [], ◌++◌
+from std.Path use ◌≡◌
+
+abbrev pub same {𝓁} : same-given {𝓁, _}
+same = record {
+  loop-x = λ now. (now.equal && specs.same now.x-iterator now.rest.now) ≡ specs.same now.a.now now.b.now;
+}
+
+abbrev pub copy {𝓁} : copy-given {𝓁, _}
+copy = record { loop-b = λ now. now.out ++ now.b-iterator ≡ now.bytes.now }
+
+abbrev pub append {𝓁} : append-given {𝓁, _}
+append = record { loop-b = λ now. now.out ++ now.b-iterator ≡ now.args.text ++ now.bytes.now }
+
+abbrev pub has_dot_dot {𝓁} : has_dot_dot-given {𝓁, _}
+has_dot_dot = record {
+  loop-b = λ now. specs.dot_dot_from now.segment now.found now.b-iterator ≡ specs.dot_dot_from 0 false now.path.now;
+}
+
+abbrev pub in_language {𝓁} : in_language-given {𝓁, _}
+in_language = record {
+  loop-b = λ now.
+    (specs.only_words_and_spaces now.good now.b-iterator ≡ specs.only_words_and_spaces true now.text.now)
+    × (specs.has_word_byte now.some now.b-iterator ≡ specs.has_word_byte false now.text.now);
+}
+
+abbrev pub words {𝓁} : words-given {𝓁, _}
+words = record { loop-b = λ now. specs.split now.word now.list now.b-iterator ≡ specs.split [] [] now.text.now }
+
+abbrev pub is_word {𝓁} : is_word-given {𝓁, _}
+is_word = record {
+  loop-b = λ now. specs.only_word_bytes now.good now.b-iterator ≡ specs.only_word_bytes true now.w.now;
+}
+
+abbrev pub render {𝓁} : render-given {𝓁, _}
+render = record {
+  loop-word = λ now. specs.render_from now.text now.good now.word-iterator ≡ specs.render now.argv.now;
+}
+
+abbrev pub has_byte {𝓁} : has_byte-given {𝓁, _}
+has_byte = record {
+  loop-b = λ now. specs.has_byte_from now.found now.b-iterator now.c ≡ specs.has_byte now.list.now now.c;
+}
+
+abbrev pub before_eq {𝓁} : before_eq-given {𝓁, _}
+before_eq = record {
+  loop-b = λ now. specs.before_eq_from now.done now.name now.b-iterator ≡ specs.before_eq now.w.now;
+}
+
+abbrev pub after_eq {𝓁} : after_eq-given {𝓁, _}
+after_eq = record {
+  loop-b = λ now. specs.after_eq_from now.seen now.value now.b-iterator ≡ specs.after_eq now.w.now;
+}
+
+abbrev pub after_flags {𝓁} : after_flags-given {𝓁, _}
+after_flags = record {
+  loop-c = λ now.
+    specs.after_flags_from now.p now.found now.kept now.c-iterator ≡ specs.after_flags now.p now.cluster.now;
+}
+
+abbrev pub of_kind {𝓁} : of_kind-given {𝓁, _}
+of_kind = record {
+  loop-o = λ now.
+    specs.of_kind_from now.k now.out now.o-iterator ≡ specs.of_kind_from now.k now.args.pairs now.operands.now;
+}
+
+abbrev pub read {𝓁} : read-given {𝓁, _}
+read = record {
+  loop-arg = λ now.
+    specs.read_from now.p now.expect now.marked now.seen now.values now.operands now.failed now.arg-iterator
+    ≡ specs.read now.p now.args-2.now;
+}
+
+abbrev pub is_number {𝓁} : is_number-given {𝓁, _}
+is_number = record {
+  loop-b = λ now. specs.only_digits now.good now.b-iterator ≡ specs.only_digits true now.v.now;
+}
+
+abbrev pub values_ok {𝓁} : values_ok-given {𝓁, _}
+values_ok = record {
+  loop-pair = λ now. specs.values_ok_from now.good now.pair-iterator ≡ specs.values_ok now.pairs.now;
+}
+
+abbrev pub read_input {𝓁} : read_input-given {𝓁, _}
+read_input = record {
+  loop-count = λ now. specs.Reading now.io.old now.io.now now.input × (length now.buffer ≡ 4096);
+}
+
+abbrev pub write_all {𝓁} : write_all-given {𝓁, _}
+write_all = record { loop-bytes = λ now. specs.Writing now.io.old now.io.now now.line.now now.bytes.now }

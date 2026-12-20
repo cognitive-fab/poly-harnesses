@@ -10,6 +10,8 @@ The first public release of three harnesses written in poly. They need poly v1.8
 
 Changed before the release:
 
+- dsh's classifier now asks a binary proved in Rattle for the class of a shell command and the place of a path. The host checks the binary's SHA-256 before every run; a missing or changed binary means the call is denied, with no fallback. The spike that built and proved the binary is published in `spikes/rattle-classifier`. dsh's tests: 404 of 404 pass.
+
 - The test hosts of core-loop and pi now remove their key folder when the process exits, also when it exits on an error, as dsh's host does.
 - The shell classifiers of pi and dsh now deny a command with a quote, a backslash, a control or non-ASCII character, or more than 64 KiB. dsh's also denies an outside path attached to a short option. So the classifier denies quoted, escaped and option-attached paths (`cat '/etc/passwd'`, `cat .\./x`, `grep -f/etc/passwd x`), and quoted writing options (`find . '-delete'`).
 - dsh's shell classifier now accepts only a small grammar of commands, reads each command's words against a signature of its program, and checks a path exactly where the program takes a file. A program or option with no signature is denied.

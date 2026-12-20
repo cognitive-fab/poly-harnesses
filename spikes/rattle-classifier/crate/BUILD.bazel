@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# dsh's shell and path classifier (SPEC C3), proved by Rattle. No axioms are listed, so its proofs may use none.
+rattle_binary(
+    name = "dsh_classify",
+    deps = ["@rattle//library/std"],
+)
+
+# The same source with no proofs: only for finding code faults early, never the binary that is reported.
+rattle_binary(
+    name = "dsh_classify.unproved",
+    proved = False,
+    deps = ["@rattle//library/std"],
+)

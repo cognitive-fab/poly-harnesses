@@ -11,6 +11,7 @@
   "scripts": {
     "test:core-loop": "node --no-warnings --test \"harnesses/core-loop/test/*.test.mjs\"",
     "test:pi": "node --no-warnings --test \"harnesses/pi/test/*.test.mjs\"",
-    "test:dsh": "node --no-warnings --test \"harnesses/dsh/test/*.test.mjs\""
+    "test:dsh": "node --no-warnings --test harnesses/dsh/test/check.test.mjs harnesses/dsh/test/classifier.test.mjs harnesses/dsh/test/r1.test.mjs harnesses/dsh/test/runtime.test.mjs harnesses/dsh/test/w1.test.mjs harnesses/dsh/test/w2.test.mjs harnesses/dsh/test/w3.test.mjs",
+    "test:dsh-corpus": "node --no-warnings --test harnesses/dsh/test/r1-corpus.test.mjs"
   }
 }

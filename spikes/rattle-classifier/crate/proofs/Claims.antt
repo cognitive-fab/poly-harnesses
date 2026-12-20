@@ -1,0 +1,210 @@
+-- K10 and K11, lemmas about the twins: when a command's class is not Unknown, its words are an argv; its program, by
+-- its words, is in the list of that class's programs (the programs whose row says that class); the reading of its
+-- argv gives that class and its pairs; and every value the reading marks FILE is inside (K1). This holds for every
+-- program, `find` included: every program has a row (dsh's W3). `command_class` is proved equal to `class_of`, so
+-- these hold of the binary's classes too.
+
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb
+from Rattle.dsh_classify.specs use
+    FILE, GIT_ROWS, NPM_ROWS, ONE_WORD_ROWS, by_program, by_second, class_of, class_of_words, first_two, inside, is_two, judge,
+    listed, lookup, names_of, program_class, program_words, read, reading, same, value_ok, values_ok_from,
+    with_class, words
+from Rattle.dsh_classify.types use Class, ShellDestroy, ShellRead, ShellWrite, Unknown
+from RattleGenerated.Prelude use None, Option, Some
+from std.Bool use Bool, false, false≢true, true, cond, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Each pair whose kind is FILE has a value that is inside.
+abbrev pub FilesInside : List (ℕ × List ℕ) → Type 0
+FilesInside [] = Unit {0}
+FilesInside (kv ∷ rest) = ((kv.0 ≡ FILE) → inside kv.1 ≡ true) × FilesInside rest
+
+and_left : (a b : Bool) → a && b ≡ true → a ≡ true
+and_left true _ _ = refl
+and_left false _ h = absurd (false≢true h)
+
+and_right : (a b : Bool) → a && b ≡ true → b ≡ true
+and_right true _ h = h
+and_right false _ h = absurd (false≢true h)
+
+-- ---- FILE values
+
+-- W2.2 rule 4 at work: good values put every FILE value inside.
+files_inside : (g : Bool) (pairs : List (ℕ × List ℕ)) → values_ok_from g pairs ≡ true → (g ≡ true) × FilesInside pairs
+files_inside _ [] h = (h, tt)
+files_inside g (kv ∷ rest) h =
+    let next = files_inside (g && value_ok kv.0 kv.1) rest h in
+    (and_left g _ next.0,
+      (λ is_file. subst (λ k. value_ok k kv.1 ≡ true) is_file (and_right g _ next.0), next.1))
+
+judged : (it : Class × List (ℕ × List ℕ)) (c : Class) (b : Bool)
+    → values_ok_from true it.1 ≡ b
+    → cond b it.0 Unknown ≡ c
+    → (c ≡ Unknown → ⊥)
+    → (pairs : List (ℕ × List ℕ)) × (Some it ≡ Some (c, pairs)) × FilesInside pairs
+judged it c true ok h _ = (it.1, ap (λ x. Some (x, it.1)) h, (files_inside true it.1 ok).1)
+judged it c false _ h n = absurd (n (sym h))
+
+judge_known : (r : Option (Class × List (ℕ × List ℕ))) (c : Class)
+    → judge r ≡ c
+    → (c ≡ Unknown → ⊥)
+    → (pairs : List (ℕ × List ℕ)) × (r ≡ Some (c, pairs)) × FilesInside pairs
+judge_known None c h n = absurd (n (sym h))
+judge_known (Some it) c h n = judged it c (values_ok_from true it.1) refl h n
+
+from_words : (t : List ℕ) (o : Option (List (List ℕ))) (c : Class)
+    → words t ≡ o
+    → class_of_words o ≡ c
+    → (c ≡ Unknown → ⊥)
+    → (argv : List (List ℕ)) × (words t ≡ Some argv) × (pairs : List (ℕ × List ℕ))
+      × (reading argv ≡ Some (c, pairs)) × FilesInside pairs
+from_words _ None c _ h n = absurd (n (sym h))
+from_words _ (Some argv) c is h n = let j = judge_known (reading argv) c h n in (argv, is, j.0, j.1, j.2)
+
+-- ---- The program is in its class's list
+
+-- `same` is equality.
+pub same_true : (a b : List ℕ) → same a b ≡ true → a ≡ b
+same_true [] [] _ = refl
+same_true [] (_ ∷ _) h = absurd (false≢true h)
+same_true (_ ∷ _) [] h = absurd (false≢true h)
+same_true (x ∷ xs) (y ∷ ys) h =
+    let heads : x ≡ y = grind in
+    subst (λ z. x ∷ xs ≡ z ∷ ys) heads (ap (x ∷◌) (same_true xs ys (and_right (eqb x y) (same xs ys) h)))
+
+-- Every row of a list names a program, after `prefix`, that is in its class's list.
+abbrev pub rows_listed : List (List ℕ) → List (List ℕ × ℕ) → Bool
+rows_listed prefix [] = true
+rows_listed prefix (row ∷ rows) = listed (names_of (program_class row.1)) (prefix ++ [ row.0 ]) && rows_listed prefix rows
+
+-- The three lists of rows pass: this is checked by computing it.
+pub one_word_listed : rows_listed [] ONE_WORD_ROWS ≡ true
+one_word_listed = refl
+
+pub git_listed : rows_listed ((103 ∷ 105 ∷ 116 ∷ []) ∷ []) GIT_ROWS ≡ true
+git_listed = refl
+
+pub npm_listed : rows_listed ((110 ∷ 112 ∷ 109 ∷ []) ∷ []) NPM_ROWS ≡ true
+npm_listed = refl
+
+at_row : (prefix : List (List ℕ)) (row : List ℕ × ℕ) (rows : List (List ℕ × ℕ)) (w : List ℕ) (b : Bool)
+    → same row.0 w ≡ b
+    → rows_listed prefix (row ∷ rows) ≡ true
+    → (rows_listed prefix rows ≡ true → eqb (lookup rows w) 0 ≡ false
+        → listed (names_of (program_class (lookup rows w))) (prefix ++ [ w ]) ≡ true)
+    → eqb (cond b row.1 (lookup rows w)) 0 ≡ false
+    → listed (names_of (program_class (cond b row.1 (lookup rows w)))) (prefix ++ [ w ]) ≡ true
+at_row prefix row rows w true is ok _ _ =
+    subst (λ x. listed (names_of (program_class row.1)) (prefix ++ [ x ]) ≡ true) (same_true row.0 w is)
+      (and_left _ _ ok)
+at_row prefix row rows w false _ ok next found = next (and_right _ _ ok) found
+
+-- A program found in a list of rows that passes is in its class's list.
+pub lookup_listed : (prefix : List (List ℕ)) (rows : List (List ℕ × ℕ)) (w : List ℕ)
+    → rows_listed prefix rows ≡ true
+    → eqb (lookup rows w) 0 ≡ false
+    → listed (names_of (program_class (lookup rows w))) (prefix ++ [ w ]) ≡ true
+lookup_listed prefix [] w _ found = absurd (false≢true (sym found))
+lookup_listed prefix (row ∷ rows) w ok found =
+    at_row prefix row rows w (same row.0 w) refl ok (lookup_listed prefix rows w) found
+
+with_class_is : (c k : Class) (pairs : List (ℕ × List ℕ)) (o : Option (List (ℕ × List ℕ)))
+    → with_class k o ≡ Some (c, pairs) → k ≡ c
+with_class_is c k pairs None h = absurd (cc h)
+with_class_is c k pairs (Some x) h = cc h
+
+-- What a program's reading gave says: the id is a program, and the class is its row's.
+by_cond : (p : ℕ) (rest : List (List ℕ)) (c : Class) (pairs : List (ℕ × List ℕ)) (b : Bool)
+    → eqb p 0 ≡ b
+    → cond b None (with_class (program_class p) (read p rest)) ≡ Some (c, pairs)
+    → (eqb p 0 ≡ false) × (program_class p ≡ c)
+by_cond p rest c pairs true _ h = absurd (cc h)
+by_cond p rest c pairs false is h = (is, with_class_is c (program_class p) pairs (read p rest) h)
+
+pub by_program_is : (p : ℕ) (rest : List (List ℕ)) (c : Class) (pairs : List (ℕ × List ℕ))
+    → by_program p rest ≡ Some (c, pairs)
+    → (eqb p 0 ≡ false) × (program_class p ≡ c)
+by_program_is p rest c pairs h = by_cond p rest c pairs (eqb p 0) refl h
+
+-- A program of one word.
+one_word : (w : List ℕ) (rest : List (List ℕ)) (c : Class) (pairs : List (ℕ × List ℕ))
+    → by_program (lookup ONE_WORD_ROWS w) rest ≡ Some (c, pairs)
+    → listed (names_of c) (w ∷ []) ≡ true
+one_word w rest c pairs h =
+    let it = by_program_is (lookup ONE_WORD_ROWS w) rest c pairs h in
+    subst (λ k. listed (names_of k) (w ∷ []) ≡ true) it.1 (lookup_listed [] ONE_WORD_ROWS w one_word_listed it.0)
+
+-- A program of git or npm, by the second word.
+second : (w v : List ℕ) (rest : List (List ℕ)) (c : Class) (pairs : List (ℕ × List ℕ)) (b : Bool)
+    → same (103 ∷ 105 ∷ 116 ∷ []) w ≡ b
+    → is_two w ≡ true
+    → by_program (cond b (lookup GIT_ROWS v) (lookup NPM_ROWS v)) rest ≡ Some (c, pairs)
+    → listed (names_of c) (w ∷ v ∷ []) ≡ true
+second w v rest c pairs true is _ h =
+    let it = by_program_is (lookup GIT_ROWS v) rest c pairs h in
+    subst (λ x. listed (names_of c) (x ∷ v ∷ []) ≡ true) (same_true _ w is)
+      (subst (λ k. listed (names_of k) ((103 ∷ 105 ∷ 116 ∷ []) ∷ v ∷ []) ≡ true) it.1
+        (lookup_listed ((103 ∷ 105 ∷ 116 ∷ []) ∷ []) GIT_ROWS v git_listed it.0))
+second w v rest c pairs false is two h =
+    let npm : same (110 ∷ 112 ∷ 109 ∷ []) w ≡ true =
+        ap (λ b. b || same (110 ∷ 112 ∷ 109 ∷ []) w) (sym is) ∙ two in
+    let it = by_program_is (lookup NPM_ROWS v) rest c pairs h in
+    subst (λ x. listed (names_of c) (x ∷ v ∷ []) ≡ true) (same_true _ w npm)
+      (subst (λ k. listed (names_of k) ((110 ∷ 112 ∷ 109 ∷ []) ∷ v ∷ []) ≡ true) it.1
+        (lookup_listed ((110 ∷ 112 ∷ 109 ∷ []) ∷ []) NPM_ROWS v npm_listed it.0))
+
+two_words : (w : List ℕ) (rest : List (List ℕ)) (c : Class) (pairs : List (ℕ × List ℕ))
+    → is_two w ≡ true
+    → by_second w rest ≡ Some (c, pairs)
+    → listed (names_of c) (first_two w rest) ≡ true
+two_words w [] c pairs _ h = absurd (cc h)
+two_words w (v ∷ more) c pairs two h =
+    second w v more c pairs (same (103 ∷ 105 ∷ 116 ∷ []) w) refl two h
+
+by_words : (w : List ℕ) (rest : List (List ℕ)) (c : Class) (pairs : List (ℕ × List ℕ)) (b : Bool)
+    → is_two w ≡ b
+    → cond b (by_second w rest) (by_program (lookup ONE_WORD_ROWS w) rest) ≡ Some (c, pairs)
+    → listed (names_of c) (cond b (first_two w rest) (w ∷ [])) ≡ true
+by_words w rest c pairs true two h = two_words w rest c pairs two h
+by_words w rest c pairs false _ h = one_word w rest c pairs h
+
+-- K10 and K11's middle part: the program of an argv whose reading gives a class is in that class's list.
+pub reading_listed : (argv : List (List ℕ)) (c : Class) (pairs : List (ℕ × List ℕ))
+    → reading argv ≡ Some (c, pairs)
+    → listed (names_of c) (program_words argv) ≡ true
+reading_listed [] c pairs h = absurd (cc h)
+reading_listed (w ∷ rest) c pairs h = by_words w rest c pairs (is_two w) refl h
+
+-- ---- K10 and K11
+
+-- For any class but Unknown: the argv, its program in the class's list, its reading, and every FILE value inside.
+pub names_no_outside_file : (t : List ℕ) (c : Class)
+    → class_of t ≡ c
+    → (c ≡ Unknown → ⊥)
+    → (argv : List (List ℕ)) × (words t ≡ Some argv) × (listed (names_of c) (program_words argv) ≡ true)
+      × (pairs : List (ℕ × List ℕ)) × (reading argv ≡ Some (c, pairs)) × FilesInside pairs
+names_no_outside_file t c h n =
+    let it = from_words t (words t) c refl h n in
+    (it.0, it.1, reading_listed it.0 c it.2 it.3, it.2, it.3, it.4)
+
+-- K10: a ShellRead command's program is in the read list, and it names no outside file where its row says FILE.
+pub read_names_no_outside_file : (t : List ℕ)
+    → class_of t ≡ ShellRead
+    → (argv : List (List ℕ)) × (words t ≡ Some argv) × (listed (names_of ShellRead) (program_words argv) ≡ true)
+      × (pairs : List (ℕ × List ℕ)) × (reading argv ≡ Some (ShellRead, pairs)) × FilesInside pairs
+read_names_no_outside_file t h = names_no_outside_file t ShellRead h λ e. absurd (cc only e)
+
+-- K11: the same for ShellWrite, with the write list, and for ShellDestroy, with the destroy list.
+pub write_names_no_outside_file : (t : List ℕ)
+    → class_of t ≡ ShellWrite
+    → (argv : List (List ℕ)) × (words t ≡ Some argv) × (listed (names_of ShellWrite) (program_words argv) ≡ true)
+      × (pairs : List (ℕ × List ℕ)) × (reading argv ≡ Some (ShellWrite, pairs)) × FilesInside pairs
+write_names_no_outside_file t h = names_no_outside_file t ShellWrite h λ e. absurd (cc only e)
+
+pub destroy_names_no_outside_file : (t : List ℕ)
+    → class_of t ≡ ShellDestroy
+    → (argv : List (List ℕ)) × (words t ≡ Some argv) × (listed (names_of ShellDestroy) (program_words argv) ≡ true)
+      × (pairs : List (ℕ × List ℕ)) × (reading argv ≡ Some (ShellDestroy, pairs)) × FilesInside pairs
+destroy_names_no_outside_file t h = names_no_outside_file t ShellDestroy h λ e. absurd (cc only e)

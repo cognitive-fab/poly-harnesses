@@ -1,0 +1,179 @@
+-- K6's round trip, a lemma about the twins: if `render a` is `Some t`, then `words t` is `Some a`. Each Rattle
+-- function is proved equal to its twin, so it holds of the binary's `render` and `words` too.
+
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb, leb
+from native.List use length
+from Rattle.dsh_classify.crate.proofs.Lists use app_assoc, app_nil
+from Rattle.dsh_classify.specs use
+    flush, has_word_byte, in_language, is_word, is_word_byte, only_word_bytes, only_words_and_spaces, render,
+    render_from, split, words
+from RattleGenerated.Prelude use None, Option, Some
+from std.Bool use Bool, false, false≢true, true, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The words, each after a space: what `render_from` adds after the first word.
+abbrev pub spaced : List (List ℕ) → List ℕ
+spaced [] = []
+spaced (v ∷ vs) = 32 ∷ (v ++ spaced vs)
+
+-- Whether each of a list of words is a word.
+abbrev pub all_words : List (List ℕ) → Bool
+all_words [] = true
+all_words (v ∷ vs) = is_word v && all_words vs
+
+-- ---- Booleans
+
+and_left : (a b : Bool) → a && b ≡ true → a ≡ true
+and_left true _ _ = refl
+and_left false _ h = absurd (false≢true h)
+
+and_right : (a b : Bool) → a && b ≡ true → b ≡ true
+and_right true _ h = h
+and_right false _ h = absurd (false≢true h)
+
+and_both : {a b : Bool} → a ≡ true → b ≡ true → a && b ≡ true
+and_both {a} {b} ha hb = ap (◌&& b) ha ∙ hb
+
+cond_some : {A : Type 0} (c : Bool) (x t : A) → cond c (Some x) None ≡ Some t → (c ≡ true) × (x ≡ t)
+cond_some true x t h = (refl, cc h)
+cond_some false _ _ h = absurd (cc h)
+
+-- ---- The running answers
+
+owb_false : (w : List ℕ) → only_word_bytes false w ≡ false
+owb_false [] = refl
+owb_false (_ ∷ w) = owb_false w
+
+hwb_true : (w : List ℕ) → has_word_byte true w ≡ true
+hwb_true [] = refl
+hwb_true (_ ∷ w) = hwb_true w
+
+owb_start : (g : Bool) (w : List ℕ) → only_word_bytes g w ≡ true → g ≡ true
+owb_start true _ _ = refl
+owb_start false w h = absurd (false≢true (sym (owb_false w) ∙ h))
+
+owb_head : (g : Bool) (x : ℕ) (w : List ℕ) → only_word_bytes g (x ∷ w) ≡ true → is_word_byte x ≡ true
+owb_head g x w h = and_right g (is_word_byte x) (owb_start (g && is_word_byte x) w h)
+
+owb_tail : (g : Bool) (x : ℕ) (w : List ℕ) → only_word_bytes g (x ∷ w) ≡ true → only_word_bytes true w ≡ true
+owb_tail g x w h = subst (λ c. only_word_bytes c w ≡ true) (owb_start (g && is_word_byte x) w h) h
+
+owas_app : (g : Bool) (a b : List ℕ)
+    → only_words_and_spaces g (a ++ b) ≡ only_words_and_spaces (only_words_and_spaces g a) b
+owas_app _ [] _ = refl
+owas_app g (x ∷ a) b = owas_app (g && (is_word_byte x || eqb x 32)) a b
+
+hwb_app : (g : Bool) (a b : List ℕ) → has_word_byte g (a ++ b) ≡ has_word_byte (has_word_byte g a) b
+hwb_app _ [] _ = refl
+hwb_app g (x ∷ a) b = hwb_app (g || is_word_byte x) a b
+
+-- A word is words and spaces.
+owas_of_word : (w : List ℕ) → only_word_bytes true w ≡ true → only_words_and_spaces true w ≡ true
+owas_of_word [] _ = refl
+owas_of_word (x ∷ w) h =
+    subst (λ c. only_words_and_spaces (c || eqb x 32) w ≡ true) (sym (owb_head true x w h))
+      (owas_of_word w (owb_tail true x w h))
+
+-- A word byte is not a space.
+word_not_space : (x : ℕ) → is_word_byte x ≡ true → eqb x 32 ≡ false
+word_not_space x h = grind
+
+-- A word is not empty.
+pub word_start : (w : List ℕ) → is_word w ≡ true → (x : ℕ) × (r : List ℕ) × (w ≡ x ∷ r)
+word_start [] h = absurd (false≢true h)
+word_start (x ∷ r) _ = (x, r, refl)
+
+word_bytes : (w : List ℕ) → is_word w ≡ true → only_word_bytes true w ≡ true
+word_bytes w h = and_right (not (eqb (length w) 0)) (only_word_bytes true w) h
+
+not_empty : (x : ℕ) (r : List ℕ) → eqb (length (x ∷ r)) 0 ≡ false
+not_empty x r = grind
+
+-- ---- words, over a rendered text
+
+-- Reading a word's bytes adds them to the word being read.
+pub split_word : (g : Bool) (cur : List ℕ) (done : List (List ℕ)) (w rest : List ℕ)
+    → only_word_bytes g w ≡ true
+    → split cur done (w ++ rest) ≡ split (cur ++ w) done rest
+split_word _ cur done [] rest _ = ap (λ c. split c done rest) (sym (app_nil cur))
+split_word g cur done (x ∷ w) rest h =
+    ap (λ c. cond c (split [] (flush cur done) (w ++ rest)) (split (cur ++ [ x ]) done (w ++ rest)))
+      (word_not_space x (owb_head g x w h))
+    ∙ split_word (g && is_word_byte x) (cur ++ [ x ]) done w rest h
+    ∙ ap (λ c. split c done rest) (app_assoc cur [ x ] w)
+
+flush_word : (cur : List ℕ) (done : List (List ℕ)) → is_word cur ≡ true → flush cur done ≡ done ++ [ cur ]
+flush_word [] _ h = absurd (false≢true h)
+flush_word (x ∷ r) done _ = ap (λ c. cond c done (done ++ [ x ∷ r ])) (not_empty x r)
+
+-- The words after the first, each after a space, split into those words.
+pub split_spaced : (cur : List ℕ) (done : List (List ℕ)) (ws : List (List ℕ))
+    → is_word cur ≡ true
+    → all_words ws ≡ true
+    → split cur done (spaced ws) ≡ done ++ (cur ∷ ws)
+split_spaced cur done [] hc _ = flush_word cur done hc
+split_spaced cur done (v ∷ vs) hc hs =
+    let hv = and_left (is_word v) (all_words vs) hs in
+    ap (λ d. split [] d (v ++ spaced vs)) (flush_word cur done hc)
+    ∙ split_word true [] (done ++ [ cur ]) v (spaced vs) (word_bytes v hv)
+    ∙ split_spaced v (done ++ [ cur ]) vs hv (and_right (is_word v) (all_words vs) hs)
+    ∙ app_assoc done [ cur ] (v ∷ vs)
+
+-- ---- The language, over a rendered text
+
+owas_spaced : (ws : List (List ℕ)) → all_words ws ≡ true → only_words_and_spaces true (spaced ws) ≡ true
+owas_spaced [] _ = refl
+owas_spaced (v ∷ vs) h =
+    let hv = and_left (is_word v) (all_words vs) h in
+    owas_app true v (spaced vs)
+    ∙ ap (λ g. only_words_and_spaces g (spaced vs)) (owas_of_word v (word_bytes v hv))
+    ∙ owas_spaced vs (and_right (is_word v) (all_words vs) h)
+
+-- ---- render
+
+-- What render_from gives: the text so far, then each word after a space; and each word is a word.
+pub rendered : (text : List ℕ) (good : Bool) (ws : List (List ℕ)) (t : List ℕ)
+    → render_from text good ws ≡ Some t
+    → (t ≡ text ++ spaced ws) × (good ≡ true) × (all_words ws ≡ true) × (leb (length t) 65536 ≡ true)
+rendered text good [] t h =
+    let found = cond_some (good && leb (length text) 65536) text t h in
+    (sym found.1 ∙ sym (app_nil text),
+      and_left good _ found.0,
+      refl,
+      subst (λ x. leb (length x) 65536 ≡ true) found.1 (and_right good _ found.0))
+rendered text good (v ∷ vs) t h =
+    let rest = rendered ((text ++ [ 32 ]) ++ v) (good && is_word v) vs t h in
+    (rest.0 ∙ app_assoc (text ++ [ 32 ]) v (spaced vs) ∙ app_assoc text [ 32 ] (v ++ spaced vs),
+      and_left good (is_word v) rest.1,
+      and_both (and_right good (is_word v) rest.1) rest.2,
+      rest.3)
+
+-- K6: the round trip.
+pub round_trip : (a : List (List ℕ)) (t : List ℕ) → render a ≡ Some t → words t ≡ Some a
+round_trip [] _ h = absurd (cc h)
+round_trip (w ∷ ws) t h =
+    let found = rendered w (is_word w) ws t h in
+    let is_t = found.0 in
+    let hw = found.1 in
+    let hs = found.2 in
+    let start = word_start w hw in
+    let bytes = word_bytes w hw in
+    let nonempty : not (eqb (length t) 0) ≡ true =
+        ap (λ x. not (eqb (length x) 0)) (is_t ∙ ap (◌++ spaced ws) start.2) ∙ ap not (not_empty start.0 (start.1 ++ spaced ws)) in
+    let spaces : only_words_and_spaces true t ≡ true =
+        ap (only_words_and_spaces true) is_t
+        ∙ owas_app true w (spaced ws)
+        ∙ ap (λ g. only_words_and_spaces g (spaced ws)) (owas_of_word w bytes)
+        ∙ owas_spaced ws hs in
+    let some_word : has_word_byte false t ≡ true =
+        ap (has_word_byte false) (is_t ∙ ap (◌++ spaced ws) start.2)
+        ∙ hwb_app false (start.0 ∷ start.1) (spaced ws)
+        ∙ subst (λ c. has_word_byte (has_word_byte c start.1) (spaced ws) ≡ true)
+            (sym (owb_head true start.0 start.1 (subst (λ l. only_word_bytes true l ≡ true) start.2 bytes)))
+            (ap (λ g. has_word_byte g (spaced ws)) (hwb_true start.1) ∙ hwb_true (spaced ws)) in
+    let language : in_language t ≡ true = and_both (and_both (and_both nonempty found.3) spaces) some_word in
+    ap (λ c. cond c (Some (split [] [] t)) None) language
+    ∙ ap (λ x. Some (split [] [] x)) is_t
+    ∙ ap Some (split_word true [] [] w (spaced ws) bytes ∙ split_spaced w [] ws hw hs)
