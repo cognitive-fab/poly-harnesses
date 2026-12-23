@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.0 (unreleased)
+
+- **native**: the harness native to poly, added. It keeps what the harnesses before it showed and states its rules as properties from the start: a loop of at most 4 model calls, tools as classes with a certified classifier, the context as a declaration with every tool output scanned for credentials, one subagent in its own module with narrowed grants and a stop, and memory that a person signs before a later session reads it. It needs poly v1.8.1. Its check is `CLEAN` with 82 properties held, and its tests: 262 of 262 pass.
+- `docs/gaps.md` lists G9 (checking the joint loop) and G11 (adopting what the agent wrote for itself), which native cites.
+
 ## 0.1.0 (unreleased)
 
 The first public release of three harnesses written in poly. They need poly v1.8.0 and Node 22.13 or later.

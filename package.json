@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Agent harnesses written in poly: a core loop, a rebuild of Pi and a rebuild of DeepSeek Harness, each checked by poly before it runs.",
+  "description": "Agent harnesses written in poly: a core loop, a rebuild of Pi, a rebuild of DeepSeek Harness and a harness native to poly, each checked by poly before it runs.",
   "license": "Apache-2.0",
   "engines": {
     "node": ">=22.13.0"
@@ -12,6 +12,7 @@
     "test:core-loop": "node --no-warnings --test \"harnesses/core-loop/test/*.test.mjs\"",
     "test:pi": "node --no-warnings --test \"harnesses/pi/test/*.test.mjs\"",
     "test:dsh": "node --no-warnings --test harnesses/dsh/test/check.test.mjs harnesses/dsh/test/classifier.test.mjs harnesses/dsh/test/r1.test.mjs harnesses/dsh/test/runtime.test.mjs harnesses/dsh/test/w1.test.mjs harnesses/dsh/test/w2.test.mjs harnesses/dsh/test/w3.test.mjs",
-    "test:dsh-corpus": "node --no-warnings --test harnesses/dsh/test/r1-corpus.test.mjs"
+    "test:dsh-corpus": "node --no-warnings --test harnesses/dsh/test/r1-corpus.test.mjs",
+    "test:native": "node --no-warnings --test --test-concurrency=1 \"harnesses/native/test/*.test.mjs\""
   }
 }

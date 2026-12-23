@@ -1,0 +1,6 @@
+{
+  "poly": "1",
+  "name": "native",
+  "modules": ["src/native.poly", "src/native.policy.poly", "src/native_child.poly", "src/native_child.policy.poly"],
+  "handlers": ["src/handlers/classify.mjs", "src/handlers/tools.mjs", "src/handlers/output.mjs", "src/handlers/review.mjs", "src/handlers/window.mjs"]
+}

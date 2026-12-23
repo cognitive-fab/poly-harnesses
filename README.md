@@ -4,20 +4,23 @@ Agent harnesses written in poly. A harness is the program around a model that ru
 
 ## The harnesses
 
-| Harness | What it is | States explored | Properties proved | Tests on poly v1.8.0 |
-|---|---|---|---|---|
-| [core-loop](harnesses/core-loop) | The smallest loop: a model call, one tool, a turn bound and a budget. | 858 | 7 | 24 of 24 pass |
-| [pi](harnesses/pi) | A rebuild of Pi, a minimal coding agent: four tools and a certified classifier for them. | 6,612 | 15 | 213 of 213 pass |
-| [dsh](harnesses/dsh) | A rebuild of DeepSeek Harness: four presets, a plugin registry, plan mode and subagents. | 3,218 | 33 | 404 of 404 pass |
+| Harness | What it is | States explored | Properties proved | Tests | poly |
+|---|---|---|---|---|---|
+| [core-loop](harnesses/core-loop) | The smallest loop: a model call, one tool, a turn bound and a budget. | 858 | 7 | 24 of 24 pass | v1.8.0 |
+| [pi](harnesses/pi) | A rebuild of Pi, a minimal coding agent: four tools and a certified classifier for them. | 6,612 | 15 | 213 of 213 pass | v1.8.0 |
+| [dsh](harnesses/dsh) | A rebuild of DeepSeek Harness: four presets, a plugin registry, plan mode and subagents. | 3,218 | 33 | 404 of 404 pass | v1.8.0 |
+| [native](harnesses/native) | The harness native to poly: tools as classes, the context as a declaration, one subagent with narrowed grants, and memory a person signs before it is used. | 4,377 | 82 | 262 of 262 pass | v1.8.1 |
 
 The numbers come from each harness's README:
 
-- **States explored** counts the states of the main machine, `Session`. dsh's subagent machine, `Child`, adds 59. core-loop's budget machine adds 96.
+- **States explored** counts the states of the main machine, `Session`. dsh's subagent machine, `Child`, adds 59. core-loop's budget machine adds 96. native's `Review` adds 1,173, its `Window` 396, its `Child` 86, and each of its four budgets 96.
 - **Properties proved** counts the properties each harness names:
   - core-loop: 7 of its session;
   - pi: 12 of its session and 3 policy rules that never allow an outside path, an unknown command or a write in plan mode;
-  - dsh: 20 of its session, 2 of its subagent, 4 policy rules and 7 of its budget.
-- pi's numbers were taken on poly v1.7. core-loop's and dsh's were taken on v1.8.0.
+  - dsh: 20 of its session, 2 of its subagent, 4 policy rules and 7 of its budget;
+  - native: 23 of its session, 14 of its subagent, 5 of its review, 4 of its window, 7 of each of its four budgets and 8 policy rules.
+- pi's numbers were taken on poly v1.7. core-loop's and dsh's were taken on v1.8.0, native's on v1.8.1.
+- **poly** is the version each harness's tests were run on. native needs v1.8.1: v1.8.0 refuses it, because its session uses its subagent's module, whose decision is priced, and v1.8.1 checks a used module with its own price tables. The other three were not run on v1.8.1.
 
 Each harness has:
 
@@ -54,13 +57,15 @@ Each harness follows the same rule, in three commits:
 
 ## Getting started
 
-You need Node 22.13 or later, and poly v1.8.0 built beside this repository:
+You need Node 22.13 or later, and poly built beside this repository: v1.8.0 for core-loop, pi and dsh, v1.8.1 for native.
 
 ```sh
 git clone --branch v1.8.0 https://github.com/cognitive-fab/poly
 cd poly && npm ci && npm run build && cd ..
 export POLY_REPO="$PWD/poly"
 ```
+
+For native, clone with `--branch v1.8.1` instead, in a folder of its own, and point `POLY_REPO` at it.
 
 Then, in this repository:
 
@@ -69,9 +74,10 @@ npm run test:core-loop
 npm run test:pi
 npm run test:dsh
 npm run test:dsh-corpus
+npm run test:native
 ```
 
-No package is installed. No model is called and no key is needed: a recorded provider gives the model's answers, and the keys are made for each run in a temporary folder, then removed. The tests that run `poly check` take several minutes each. dsh's tests need the classifier binary (see "The proved classifier" above); `test:dsh-corpus` runs it on 38,354 inputs and takes up to an hour, so run it on its own.
+No package is installed. No model is called and no key is needed: a recorded provider gives the model's answers, and the keys are made for each run in a temporary folder, then removed. The tests that run `poly check` take several minutes each. dsh's tests need the classifier binary (see "The proved classifier" above); `test:dsh-corpus` runs it on 38,354 inputs and takes up to an hour, so run it on its own. `test:native` checks native's 57 seeded faults, 6 at a time by default (`POLY_CHECKS` sets how many), and takes about 3 hours; give the machine nothing else heavy while it runs.
 
 ## What a check proves, and what it does not
 

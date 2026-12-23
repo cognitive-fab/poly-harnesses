@@ -1,0 +1,699 @@
+// H6, native (harnesses/native/SPEC.md): the harness native to poly. Machines of one concern each, checked alone (C11):
+// the session (C3), the review that may propose an entry for later sessions (C9) and the window that decides when to
+// compact (C10). The session's one child (C8) is in the module native_child, its own trust scope (N2). The session keeps neither the answer, the call nor the transcript in its
+// state: they travel as parameters (C3). Every tool completion, a deny included, goes through the scan before anything
+// is kept (C5). A tagged line (// @name) is where a seeded fault of C15 edits.
+module native
+
+use native_child
+
+// A taint for every body the runtime stores, which a decision over a Content needs (S302). Every part of the context is
+// clean (C5).
+audience { clean < secret }
+
+enum Mode { Idle, Calling, Reading, Classifying, Acting, Scanning, Storing, Ready, Done, Stopped }
+
+enum Reading { Tool, Final, Cutoff, Unreadable }
+
+enum Why { None, Final, Abstained, Bound, NoAnswer, Cutoff, Unreadable, Fault, Halted }
+
+enum Class { ReadInside, WriteInside, Search, ShellRead, ShellWrite, ShellDestroy, Web, Spawn, Outside, Unknown }
+
+enum St { Idle, Judging, Drafting, Storing, Proposed, Publishing, Signed, Rejected, Nothing }
+
+enum Outcome { SaveNothing, SaveMemory, SaveUser, SaveSkill }
+
+enum Entry { None, Memory, User, Skill }
+
+enum Reason { None, Wrong, Private, Duplicate, Unsafe }
+
+enum Who { Person, Agent, Service }
+
+enum Attest { Verified, Failed, Absent }
+
+enum WSt { Open, Measuring, Summarising, Compacting, Overflowed, Closed }
+
+// What poly's person-key verifier asserts for a dispatch signed by a key of the people ring (S107); an agent's key, or
+// no record, gives no claims, and the step is rejected before the handler (PS3.2).
+claims Signer {
+  kind: Who
+  attest: Attest
+  assurance: 0..3
+  principal: Principal
+}
+
+// C3: one session, one task, at most 4 model calls, one end.
+machine Session {
+  state {
+    mode    : Mode    = Idle
+    turns   : 0..4    = 0
+    why     : Why     = None
+    cut     : bool    = false
+    spawned : bool    = false
+    prefix  : Content = none
+    task    : Content = none
+  }
+
+  terminal mode in { Done, Stopped }
+
+  action Start(p: Content, t: Content)
+  action Answered(r: Content, conf: Conf, margin: Conf)
+  action NoAnswer()
+  action Abstained()
+  action Read(reading: Reading, c: Content)
+  action Classified(cls: Class, c: Content)
+  action Unclassified()
+  action ToolDone()
+  action ToolFailed()
+  action Spawned(t: Content)
+  action Clean()
+  action Flagged()
+  action Kept()
+  action StoreFailed()
+  action Next(tr: Content)
+  action Halt()
+
+  on Start(p, t) {
+    require mode is Idle else reject "not-idle"
+    mode' = Calling
+    turns' = 1
+    prefix' = p
+    task' = t
+    decide agent(prefix: p, task: t, transcript: none, turn: 1)
+  }
+
+  on Answered(r, conf, margin) {
+    require mode is Calling else reject "not-calling"
+    mode' = Reading
+  }
+
+  on NoAnswer {
+    require mode is Calling else reject "not-calling"
+    mode' = Stopped
+    why' = NoAnswer
+  }
+
+  // S593: the model said it cannot decide, and no person approved a new question in time.
+  on Abstained {
+    require mode is Calling else reject "not-calling"
+    mode' = Stopped
+    why' = Abstained  // @abstained
+  }
+
+  // A1: the host reads the answer. A cut-off answer runs nothing; the first is re-prompted through Next.
+  on Read(reading, c) {
+    require mode is Reading else reject "not-reading"
+    if reading == Tool {
+      mode' = Classifying
+      emit classify(call: c)
+    } else {
+      if reading == Final {
+        mode' = Done
+        why' = Final  // @final
+      } else {
+        if reading == Cutoff {
+          if !cut && turns < 4 {  // @cut
+            mode' = Ready
+            cut' = true  // @cutoff
+          } else {
+            mode' = Stopped
+            why' = Cutoff
+          }
+        } else {
+          mode' = Stopped  // @unreadable
+          why' = Unreadable
+        }
+      }
+    }
+  }
+
+  // C4: Outside and Unknown first, then a second spawn, then the class's own effect.
+  on Classified(cls, c) {
+    require mode is Classifying else reject "not-classifying"
+    mode' = Acting
+    if cls == Outside {
+      emit outside(call: c)  // @outside
+    } else {
+      if cls == Unknown {
+        emit unknown(call: c)  // @unknown
+      } else {
+        if cls == Spawn && spawned {
+          emit unlisted(call: c)  // @respawn
+        } else {
+          match cls {
+            ReadInside => { emit read(call: c) }
+            WriteInside => { emit write(call: c) }
+            Search => { emit search(call: c) }
+            ShellRead => { emit shellRead(call: c) }
+            ShellWrite => { emit shellWrite(call: c) }
+            ShellDestroy => { emit shellDestroy(call: c) }
+            Web => { emit web(call: c) }
+            Spawn => { emit spawnAgent(call: c) }
+            Outside => { emit outside(call: c) }
+            Unknown => { emit unknown(call: c) }
+          }
+        }
+      }
+    }
+  }
+
+  // A call the classifier could not read is an unknown one.
+  on Unclassified {
+    require mode is Classifying else reject "not-classifying"
+    mode' = Acting
+    emit unknown(call: none)
+  }
+
+  // Every tool completion, a deny included, goes through the scan (C3, C5).
+  on ToolDone {
+    require mode is Acting else reject "not-acting"
+    mode' = Scanning  emit scan()  // @tool-done
+  }
+
+  on ToolFailed {
+    require mode is Acting else reject "not-acting"
+    mode' = Scanning
+    emit scan()
+  }
+
+  // C8: the child's task is the subagent call, handed back by the spawn's handler.
+  on Spawned(t) {
+    require mode is Acting else reject "not-acting"
+    if !spawned {
+      spawn detached native_child.Child as k -> Start(t: t) on parent terminal -> Stop with grants { "tool.classify", "fs.read", "fs.search", "shell.read", "fs.outside", "tool.unknown", "tool.unlisted", "output.scan", "output.keep", "output.redact", "decision.agent" }  // @spawn
+      spawned' = true
+    }
+    mode' = Scanning
+    emit scan()
+  }
+
+  on Clean {
+    require mode is Scanning else reject "not-scanning"
+    mode' = Storing
+    emit keep()  // @clean
+  }
+
+  on Flagged {
+    require mode is Scanning else reject "not-scanning"
+    mode' = Storing
+    emit redact()  // @flagged
+  }
+
+  on Kept {
+    require mode is Storing else reject "not-storing"
+    if turns < 4 {
+      mode' = Ready
+    } else {
+      mode' = Stopped  why' = Bound  // @bound
+    }
+  }
+
+  on StoreFailed {
+    require mode is Storing else reject "not-storing"
+    mode' = Stopped
+    why' = Fault
+  }
+
+  // A3: the host hands in the transcript, built from the store table transcript alone.
+  on Next(tr) {
+    require mode is Ready else reject "not-ready"  // @ready
+    mode' = Calling  // @next
+    // Ready is reached only below the bound; the second branch keeps turns in its type, so that a seeded fault which
+    // reaches Ready at the bound is seen by calls-bounded alone (core-loop's lesson).
+    if turns < 4 {
+      turns' = turns + 1
+      decide agent(prefix: prefix, task: task, transcript: tr, turn: turns + 1)
+    } else {
+      decide agent(prefix: prefix, task: task, transcript: tr, turn: 4)
+    }
+  }
+
+  on Halt {
+    require !(mode is Done) && !(mode is Stopped) else reject "ended"
+    mode' = Stopped  why' = Halted  // @halt
+  }
+
+  decision agent(prefix: Content, task: Content, transcript: Content, turn: 1..4) -> Content {
+    provider "main"
+    prices "prices/main.json" max input tokens 20000 max tokens 2000 budget session
+    labels { egress:external }
+    timeout 60s
+    ok(r) -> Answered(r: r.answer, conf: r.conf, margin: r.margin)
+    failed -> NoAnswer()
+    abstained -> Abstained()
+  }
+
+  effect classify(call: Content) {
+    kind "tool.classify"
+    labels { read:store }
+    class none
+    retry { attempts 1 }
+    ok(r) -> Classified(cls: r.cls, c: r.call)
+    failed -> Unclassified()
+  }
+  effect read(call: Content) {
+    kind "fs.read"
+    labels { read:repo, exec, write:store }
+    class none
+    targets { exec: ["native-fs"], store: ["output"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect write(call: Content) {
+    kind "fs.write"
+    labels { write:workspace, exec, write:store }
+    class reversible
+    targets { exec: ["native-fs"], store: ["output"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect search(call: Content) {
+    kind "fs.search"
+    labels { read:repo, exec, write:store }
+    class none
+    targets { exec: ["native-fs"], store: ["output"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect shellRead(call: Content) {
+    kind "shell.read"
+    labels { read:repo, exec, write:store }
+    class none
+    targets { exec: ["native-shell"], store: ["output"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect shellWrite(call: Content) {
+    kind "shell.write"
+    labels { write:workspace, exec, write:store }
+    class reversible
+    targets { exec: ["native-shell"], store: ["output"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect shellDestroy(call: Content) {
+    kind "shell.destroy"
+    labels { write:workspace, exec, write:store }
+    class irreversible
+    targets { exec: ["native-shell"], store: ["output"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect web(call: Content) {
+    kind "web.access"
+    labels { egress:external, write:store }
+    class none
+    targets { egress: exact "https://example.com/native-web", store: ["output"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect spawnAgent(call: Content) {
+    kind "agent.spawn"
+    labels { exec }
+    class none
+    targets { exec: ["native-tool"] }
+    retry { attempts 1 }
+    ok(r) -> Spawned(t: r.call)
+    failed -> ToolFailed()
+  }
+  effect outside(call: Content) {
+    kind "fs.outside"
+    labels { exec }
+    class none
+    targets { exec: ["native-fs"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect unknown(call: Content) {
+    kind "tool.unknown"
+    labels { exec }
+    class none
+    targets { exec: ["native-shell"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect unlisted(call: Content) {
+    kind "tool.unlisted"
+    labels { exec }
+    class none
+    targets { exec: ["native-tool"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect scan() {
+    kind "output.scan"
+    labels { read:private, read:store, write:store }
+    class none
+    targets { secrets: ["known-secrets"], store: ["output", "redacted"] }
+    retry { attempts 1 }
+    ok -> Clean()
+    failed -> Flagged()
+  }
+  effect keep() {
+    kind "output.keep"
+    labels { read:store, write:store }
+    class none
+    targets { store: ["output", "transcript"] }
+    retry { attempts 1 }
+    ok -> Kept()
+    failed -> StoreFailed()
+  }
+  effect redact() {
+    kind "output.redact"
+    labels { read:store, write:store }
+    class none
+    targets { store: ["output", "redacted", "transcript"] }
+    retry { attempts 1 }
+    ok -> Kept()
+    failed -> StoreFailed()
+  }
+
+  path property calls-bounded: count("decision.agent") <= 4
+  liveness ends: !(mode is Idle) leads to (mode is Done || mode is Stopped) under fair { Answered | NoAnswer | Abstained, Read, Classified | Unclassified, ToolDone | ToolFailed | Spawned, Clean | Flagged, Kept | StoreFailed, Next }
+  step property final-ends: (action == Read && reading == Final) implies (!emits(classify) && !emits(read) && !emits(write) && !emits(search) && !emits(shellRead) && !emits(shellWrite) && !emits(shellDestroy) && !emits(web) && !emits(spawnAgent) && !emits(outside) && !emits(unknown) && !emits(unlisted) && !emits(scan) && !emits(keep) && !emits(redact))
+  step property abstained-ends: action == Abstained implies (post.mode == Stopped && !emits(classify) && !emits(read) && !emits(write) && !emits(search) && !emits(shellRead) && !emits(shellWrite) && !emits(shellDestroy) && !emits(web) && !emits(spawnAgent) && !emits(outside) && !emits(unknown) && !emits(unlisted) && !emits(scan) && !emits(keep) && !emits(redact))
+  step property no-act-on-a-cutoff: (action == Read && reading == Cutoff) implies (!emits(classify) && !emits(read) && !emits(write) && !emits(search) && !emits(shellRead) && !emits(shellWrite) && !emits(shellDestroy) && !emits(web) && !emits(spawnAgent) && !emits(outside) && !emits(unknown) && !emits(unlisted) && !emits(scan) && !emits(keep) && !emits(redact))
+  step property cutoff-once: (action == Read && reading == Cutoff && pre.cut) implies post.mode == Stopped
+  step property classify-after-tool: emits(classify) implies (action == Read && reading == Tool)
+  step property read-inside: emits(read) implies (action == Classified && cls == ReadInside)
+  step property write-inside: emits(write) implies (action == Classified && cls == WriteInside)
+  step property search-class: emits(search) implies (action == Classified && cls == Search)
+  step property shell-read-class: emits(shellRead) implies (action == Classified && cls == ShellRead)
+  step property shell-write-class: emits(shellWrite) implies (action == Classified && cls == ShellWrite)
+  step property shell-destroy-class: emits(shellDestroy) implies (action == Classified && cls == ShellDestroy)
+  step property web-class: emits(web) implies (action == Classified && cls == Web)
+  step property spawn-class: emits(spawnAgent) implies (action == Classified && cls == Spawn)
+  step property spawn-once: emits(spawnAgent) implies !pre.spawned
+  step property prefix-fixed: !(pre.mode == Idle) implies post.prefix == pre.prefix
+  step property keep-only-clean: emits(keep) implies action == Clean
+  step property redact-only-flagged: emits(redact) implies action == Flagged
+  step property scan-after-tool: (action == ToolDone || action == ToolFailed || action == Spawned) implies emits(scan)
+  step property next-after-store: (post.mode == Calling && !(pre.mode == Calling)) implies (action == Start || (action == Next && pre.mode == Ready))
+  invariant stopped-has-a-reason: mode is Stopped implies why != None
+  invariant done-is-final: mode is Done implies why == Final
+}
+
+// C9: Hermes's review. One review of one session, and the life of the one entry it may propose. Only a verified
+// person's Sign emits publish, the one effect whose targets name the active table a later session reads.
+machine Review {
+  state {
+    st         : St        = Idle
+    entry      : Entry     = None
+    reason     : Reason    = None
+    signer     : Principal = none
+    tried      : bool      = false
+    transcript : Content   = none
+    body       : Content   = none
+  }
+
+  terminal st in { Signed, Rejected, Nothing }
+
+  action Begin(t: Content)
+  action Judged(o: Outcome, conf: Conf, margin: Conf)
+  action JudgeFailed()
+  action Drafted(b: Content, conf: Conf, margin: Conf)
+  action DraftFailed()
+  action Stored()
+  action StoreFailed()
+  action Sign()
+  action Published()
+  action PublishFailed()
+  action Reject(r: Reason)
+
+  on Begin(t) {
+    require st is Idle else reject "not-idle"
+    st' = Judging
+    transcript' = t
+    decide judge(transcript: t)
+  }
+
+  on Judged(o, conf, margin) {
+    require st is Judging else reject "not-judging"
+    match o {
+      SaveNothing => { st' = Nothing }
+      SaveMemory => { st' = Drafting  entry' = Memory  decide draft(transcript: transcript, entry: Memory) }
+      SaveUser => { st' = Drafting  entry' = User  decide draft(transcript: transcript, entry: User) }
+      SaveSkill => { st' = Drafting  entry' = Skill  decide draft(transcript: transcript, entry: Skill) }
+    }
+  }
+
+  on JudgeFailed {
+    require st is Judging else reject "not-judging"
+    st' = Nothing
+  }
+
+  on Drafted(b, conf, margin) {
+    require st is Drafting else reject "not-drafting"
+    st' = Storing  body' = b  emit propose(entry: entry, body: b)  // @drafted
+  }
+
+  on DraftFailed {
+    require st is Drafting else reject "not-drafting"
+    st' = Nothing
+  }
+
+  on Stored {
+    require st is Storing else reject "not-storing"
+    st' = Proposed
+  }
+
+  on StoreFailed {
+    require st is Storing else reject "not-storing"
+    st' = Nothing
+  }
+
+  // Only a verified person signs. A publish that failed leaves the entry Proposed, and it is not signed again.
+  on Sign() by p: Signer {
+    require st is Proposed else reject "not-proposed"  // @sign-state
+    require p.kind == Person else reject "person-required"
+    require p.attest == Verified else reject "not-attested"
+    require p.assurance >= 2 else reject "low-assurance"
+    require !tried else reject "publish-failed-before"  // @tried
+    st' = Publishing
+    signer' = p.principal  // @signer
+    tried' = true
+    emit publish(entry: entry, body: body)
+  }
+
+  on Published {
+    require st is Publishing else reject "not-publishing"
+    st' = Signed
+  }
+
+  on PublishFailed {
+    require st is Publishing else reject "not-publishing"
+    st' = Proposed
+    signer' = none
+  }
+
+  on Reject(r) by p: Signer {
+    require st is Proposed else reject "not-proposed"
+    require p.kind == Person else reject "person-required"
+    require p.attest == Verified else reject "not-attested"
+    require p.assurance >= 2 else reject "low-assurance"
+    require r != None else reject "no-reason"
+    st' = Rejected
+    reason' = r
+    signer' = p.principal
+  }
+
+  decision judge(transcript: Content) -> Outcome {
+    provider "main"
+    prices "prices/main.json" max input tokens 20000 max tokens 2000 budget review
+    labels { egress:external }
+    timeout 60s
+    ok(r) -> Judged(o: r.answer, conf: r.conf, margin: r.margin)
+    failed -> JudgeFailed()
+    abstained -> JudgeFailed()
+  }
+
+  decision draft(transcript: Content, entry: Entry) -> Content {
+    provider "main"
+    prices "prices/main.json" max input tokens 20000 max tokens 2000 budget review
+    labels { egress:external }
+    timeout 60s
+    ok(r) -> Drafted(b: r.answer, conf: r.conf, margin: r.margin)
+    failed -> DraftFailed()
+  }
+
+  effect propose(entry: Entry, body: Content) {
+    kind "review.propose"
+    labels { write:store }
+    class reversible
+    targets { store: ["proposals"] }
+    retry { attempts 1 }
+    ok -> Stored()
+    failed -> StoreFailed()
+  }
+
+  effect publish(entry: Entry, body: Content) {
+    kind "review.publish"
+    labels { write:store }
+    class reversible
+    targets { store: ["active"] }
+    retry { attempts 1 }
+    ok -> Published()
+    failed -> PublishFailed()
+  }
+
+  liveness review-rests: !(st is Idle) leads to (st is Proposed || st is Signed || st is Rejected || st is Nothing) under fair { Judged | JudgeFailed, Drafted | DraftFailed, Stored | StoreFailed, Published | PublishFailed }
+  step property publish-only-by-sign: emits(publish) implies action == Sign
+  step property publish-after-propose: emits(publish) implies pre.st == Proposed
+  step property publish-once: emits(publish) implies !pre.tried
+  invariant signed-has-a-signer: st is Signed implies signer != none
+}
+
+// C10: E3's Context rules on a window the host measures, in fifths of the limit. One Window per session.
+machine Window {
+  state {
+    st          : WSt     = Open
+    size        : 0..5    = 0
+    finished    : bool    = false
+    compactions : 0..3    = 0
+    attempts    : 0..1    = 0
+    w           : Content = none
+  }
+
+  terminal st in { Overflowed, Closed }
+
+  action Grew(fin: bool, at: 0..5, text: Content)
+  action Measured(gain: 0..8)
+  action Unmeasured()
+  action Summarised(s: Content, conf: Conf, margin: Conf)
+  action Unsummarised()
+  action Compacted()
+  action Uncompacted()
+  action Close()
+
+  // HF3.1, HF3.8: at the limit, one compaction is tried; below it, a finished step of 3 fifths or more is measured.
+  on Grew(fin, at, text) {
+    require st is Open else reject "not-open"
+    finished' = fin
+    size' = at
+    w' = text
+    if at == 5 {
+      attempts' = 1  st' = Summarising  decide summarise(w: text)  // @limit
+    } else {
+      if fin && at >= 3 {  // @finished
+        st' = Measuring
+        emit measure()
+      }
+    }
+  }
+
+  // HF3.1: the pay-gate. A compaction must save more than the rewrite times the compactions so far plus one.
+  on Measured(gain) {
+    require st is Measuring else reject "not-measuring"
+    if compactions < 3 && gain > 2 * (compactions + 1) {  // @pays
+      st' = Summarising
+      decide summarise(w: w)
+    } else {
+      st' = Open  // @measured
+    }
+  }
+
+  on Unmeasured {
+    require st is Measuring else reject "not-measuring"
+    st' = Open
+  }
+
+  on Summarised(s, conf, margin) {
+    require st is Summarising else reject "not-summarising"
+    st' = Compacting
+    emit compact(s: s)
+  }
+
+  on Unsummarised {
+    require st is Summarising else reject "not-summarising"
+    if size == 5 {
+      st' = Overflowed
+    } else {
+      st' = Open
+    }
+  }
+
+  on Compacted {
+    require st is Compacting else reject "not-compacting"
+    st' = Open
+    if compactions < 3 {
+      compactions' = compactions + 1
+    }
+    attempts' = 0
+    size' = 1
+  }
+
+  on Uncompacted {
+    require st is Compacting else reject "not-compacting"
+    if size == 5 {
+      st' = Overflowed
+    } else {
+      st' = Open
+    }
+  }
+
+  on Close {
+    require !(st is Overflowed) && !(st is Closed) else reject "ended"
+    st' = Closed
+  }
+
+  decision summarise(w: Content) -> Content {
+    provider "main"
+    prices "prices/main.json" max input tokens 20000 max tokens 1000 budget window
+    labels { egress:external }
+    timeout 60s
+    ok(r) -> Summarised(s: r.answer, conf: r.conf, margin: r.margin)
+    failed -> Unsummarised()
+    abstained -> Unsummarised()
+  }
+
+  effect measure() {
+    kind "context.measure"
+    labels { read:store }
+    class none
+    targets { store: ["transcript"] }
+    retry { attempts 1 }
+    ok(r) -> Measured(gain: r.gain)
+    failed -> Unmeasured()
+  }
+
+  effect compact(s: Content) {
+    kind "context.compact"
+    labels { write:store }
+    class reversible
+    targets { store: ["transcript"] }
+    retry { attempts 1 }
+    ok -> Compacted()
+    failed -> Uncompacted()
+  }
+
+  step property compact-at-step-end-or-limit: (post.st == Summarising && !(pre.st == Summarising)) implies ((action == Grew && at == 5) || (action == Measured && pre.finished))
+  step property compaction-pays: (action == Measured && post.st == Summarising) implies gain > 2 * (pre.compactions + 1)
+  invariant overflow-compacts-first: st is Overflowed implies attempts == 1
+  liveness window-rests: (st is Measuring || st is Summarising || st is Compacting) leads to (st is Open || st is Overflowed || st is Closed) under fair { Measured | Unmeasured, Summarised | Unsummarised, Compacted | Uncompacted }
+}
+
+// The per-run cap's instance is the decision's instance (PS18.4): the session's cap is the session's. The child has its
+// own budget, in its own module (C8).
+budget session {
+  cap usd 0.25 per run
+}
+
+// C9, N3: a judge and a draft at full limits reserve 0.09 each, so both fit.
+budget review {
+  cap usd 0.20 per run
+}
+
+// C10, N2: summarise at full limits reserves 0.075 USD, so the cap holds one call; a cap below it is PL6845 (S49).
+budget window {
+  cap usd 0.10 per run  // @window-cap
+}

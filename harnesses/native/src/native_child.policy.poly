@@ -1,0 +1,52 @@
+// The policy of the child's trust scope (SPEC C8, N2), signed by a person on its own (S194). The child is granted no
+// write, so a write it proposes is denied outside-mandate by its grants first (S595); child-reads-only denies it again.
+// A v1.8 policy reads no payload field, so it decides by the kind the classifier chose (A2, G2).
+module native_child_policy
+
+policy native_child {
+  scope "native_child"
+  obligation outside-denied "A file tool on a path outside the workspace is denied." rule {
+    when proposal.kind == "effect" && effect.kind == "fs.outside"
+    require false else deny  // @child-outside-denied
+    on unknown deny
+  }
+  obligation unknown-denied "A tool the registry does not know, or a call the classifier could not read, is denied." rule {
+    when proposal.kind == "effect" && effect.kind == "tool.unknown"
+    require false else deny  // @child-unknown-denied
+    on unknown deny
+  }
+  obligation unlisted-denied "A class the child has no effect for is denied." rule {
+    when proposal.kind == "effect" && effect.kind == "tool.unlisted"
+    require false else deny  // @child-unlisted-denied
+    on unknown deny
+  }
+  obligation child-reads-only "The child writes nothing: no write, no changing command, no destroying command." rule {
+    when proposal.kind == "effect" && effect.kind in { "fs.write", "shell.write", "shell.destroy" }
+    require false else deny  // @child-reads-only
+    on unknown deny
+  }
+  obligation reads "A read, a search and a read-only command inside the workspace are allowed." rule {
+    when proposal.kind == "effect" && effect.kind in { "fs.read", "fs.search", "shell.read" }
+    require proposal.kind == "effect" else deny
+    on unknown deny
+  }
+  obligation classify "The classifier is allowed." rule {
+    when proposal.kind == "effect" && effect.kind == "tool.classify"
+    require proposal.kind == "effect" else deny
+    on unknown deny
+  }
+  obligation outputs "The scan of a tool's output, and keeping or redacting it, are allowed." rule {
+    when proposal.kind == "effect" && effect.kind in { "output.scan", "output.keep", "output.redact" }
+    require proposal.kind == "effect" else deny
+    on unknown deny
+  }
+  obligation model-calls "The child's model call is gated: it names the decision that carries the context to a provider." rule {
+    when proposal.kind == "effect" && effect.kind == "decision.agent"
+    require proposal.kind == "effect" else deny
+    on unknown deny
+  }
+  never no-outside-file "No file tool on a path outside the workspace is allowed.": allow when proposal.kind == "effect" && effect.kind == "fs.outside"
+  never no-unknown-tool "No unknown tool is allowed.": allow when proposal.kind == "effect" && effect.kind == "tool.unknown"
+  never no-unlisted-tool "No unlisted tool is allowed.": allow when proposal.kind == "effect" && effect.kind == "tool.unlisted"
+  never no-child-write "The child writes nothing.": allow when proposal.kind == "effect" && effect.kind in { "fs.write", "shell.write", "shell.destroy" }
+}

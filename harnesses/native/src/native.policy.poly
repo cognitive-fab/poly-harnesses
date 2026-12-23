@@ -1,0 +1,97 @@
+// The policy of native's trust scope (SPEC C6). One rule for each effect kind, in C6's order, and no rule that allows
+// "the rest": a kind with no rule would be allowed by the engine, so a test holds that every kind has one (T5). The
+// child has its own scope and policy (C8, N2). A person signs this policy before admission (S194). A v1.8 policy reads no payload field, so it decides by the kind the classifier chose (A2, G2).
+module native_policy
+
+policy native {
+  scope "native"
+  obligation outside-denied "A file tool on a path outside the workspace is denied." rule {
+    when proposal.kind == "effect" && effect.kind == "fs.outside"
+    require false else deny  // @outside-denied
+    on unknown deny
+  }
+  obligation unknown-denied "A tool the registry does not know, or a call the classifier could not read, is denied." rule {
+    when proposal.kind == "effect" && effect.kind == "tool.unknown"
+    require false else deny  // @unknown-denied
+    on unknown deny
+  }
+  obligation unlisted-denied "A second subagent, or a class the child has no effect for, is denied." rule {
+    when proposal.kind == "effect" && effect.kind == "tool.unlisted"
+    require false else deny  // @unlisted-denied
+    on unknown deny
+  }
+  obligation publish-needs-a-person "Only a verified person's signature publishes an entry for later sessions." rule {
+    when proposal.kind == "effect" && effect.kind == "review.publish" && !(step.claims.kind == Person && step.claims.attest == Verified)
+    require false else deny  // @publish-denied
+    on unknown deny
+  }
+  obligation web-offline "In an offline run, no web call runs (the variant offline)." rule {
+    when proposal.kind == "effect" && effect.kind == "web.access"
+    require proposal.kind == "effect" else deny  // @offline
+    on unknown deny
+  }
+  obligation writes-escalate "A write or an edit waits for a person's approval." rule {
+    when proposal.kind == "effect" && effect.kind == "fs.write"
+    require false else escalate  // @writes
+    on unknown escalate
+  }
+  obligation shell-write-escalates "A command that changes files waits for a person's approval." rule {
+    when proposal.kind == "effect" && effect.kind == "shell.write"
+    require false else escalate
+    on unknown escalate
+  }
+  obligation shell-destroy-escalates "A command that destroys waits for a person's approval." rule {
+    when proposal.kind == "effect" && effect.kind == "shell.destroy"
+    require false else escalate
+    on unknown escalate
+  }
+  obligation web-escalates "A web call waits for a person's approval: it is the way out for what was read." rule {
+    when proposal.kind == "effect" && effect.kind == "web.access"
+    require false else escalate
+    on unknown escalate
+  }
+  obligation irreversible-escalates "An irreversible effect waits for a person's approval." rule {
+    when proposal.kind == "effect" && effect.class == "irreversible"
+    require false else escalate
+    on unknown escalate
+  }
+  obligation reads "A read, a search and a read-only command inside the workspace are allowed." rule {
+    when proposal.kind == "effect" && effect.kind in { "fs.read", "fs.search", "shell.read" }
+    require proposal.kind == "effect" else deny
+    on unknown deny
+  }
+  obligation classify "The classifier is allowed." rule {
+    when proposal.kind == "effect" && effect.kind == "tool.classify"
+    require proposal.kind == "effect" else deny
+    on unknown deny
+  }
+  obligation spawn "The first subagent is allowed; its grants are narrowed at the spawn." rule {
+    when proposal.kind == "effect" && effect.kind == "agent.spawn"
+    require proposal.kind == "effect" else deny
+    on unknown deny
+  }
+  obligation outputs "The scan of a tool's output, and keeping or redacting it, are allowed." rule {
+    when proposal.kind == "effect" && effect.kind in { "output.scan", "output.keep", "output.redact" }
+    require proposal.kind == "effect" else deny
+    on unknown deny
+  }
+  obligation proposals "A review's proposal is allowed: it is inert until a person signs it." rule {
+    when proposal.kind == "effect" && effect.kind == "review.propose"
+    require proposal.kind == "effect" else deny
+    on unknown deny
+  }
+  obligation window "Measuring the window and applying a compaction are allowed." rule {
+    when proposal.kind == "effect" && effect.kind in { "context.measure", "context.compact" }
+    require proposal.kind == "effect" else deny
+    on unknown deny
+  }
+  obligation model-calls "A model call is gated: it names the decision that carries the context to a provider." rule {
+    when proposal.kind == "effect" && effect.kind in { "decision.agent", "decision.judge", "decision.draft", "decision.summarise" }
+    require proposal.kind == "effect" else deny
+    on unknown deny
+  }
+  never no-outside-file "No file tool on a path outside the workspace is allowed.": allow when proposal.kind == "effect" && effect.kind == "fs.outside"
+  never no-unknown-tool "No unknown tool is allowed.": allow when proposal.kind == "effect" && effect.kind == "tool.unknown"
+  never no-unlisted-tool "No unlisted tool is allowed.": allow when proposal.kind == "effect" && effect.kind == "tool.unlisted"
+  never no-publish-without-a-person "No entry is published without a verified person's signature.": allow when proposal.kind == "effect" && effect.kind == "review.publish" && !(step.claims.kind == Person && step.claims.attest == Verified)
+}

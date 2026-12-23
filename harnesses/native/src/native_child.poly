@@ -1,0 +1,318 @@
+// H6, native (harnesses/native/SPEC.md, C8, N2): the child, in a module of its own. Its trust scope is its module
+// (S160), with its own signed policy (native_child.policy.poly) and its own budget child. A write or a changing command
+// it proposes is denied outside-mandate by its grants before any policy (S595), then by its policy. Each effect whose
+// kind Session also has is declared exactly as Session's (PL1002, S41). native checks this module through its use, with
+// its own price tables (S598). A tagged line (// @name) is where a seeded fault of C15 edits.
+module native_child
+
+// A taint for every body the runtime stores, which a decision over a Content needs (S302).
+audience { clean < secret }
+
+enum Mode { Idle, Calling, Reading, Classifying, Acting, Scanning, Storing, Ready, Done, Stopped }
+
+enum Reading { Tool, Final, Cutoff, Unreadable }
+
+enum Why { None, Final, Abstained, Bound, NoAnswer, Cutoff, Unreadable, Fault, Halted }
+
+enum Class { ReadInside, WriteInside, Search, ShellRead, ShellWrite, ShellDestroy, Web, Spawn, Outside, Unknown }
+
+// C8: a smaller session: turns 0..2, no spawn, no re-prompt.
+machine Child {
+  state {
+    mode  : Mode    = Idle
+    turns : 0..2    = 0
+    why   : Why     = None
+    task  : Content = none
+  }
+
+  terminal mode in { Done, Stopped }
+
+  action Start(t: Content)
+  action Answered(r: Content, conf: Conf, margin: Conf)
+  action NoAnswer()
+  action Abstained()
+  action Read(reading: Reading, c: Content)
+  action Classified(cls: Class, c: Content)
+  action Unclassified()
+  action ToolDone()
+  action ToolFailed()
+  action Clean()
+  action Flagged()
+  action Kept()
+  action StoreFailed()
+  action Next(tr: Content)
+  action Stop(reason: string check { "parent-terminal" })
+
+  on Start(t) {
+    require mode is Idle else reject "not-idle"
+    mode' = Calling
+    turns' = 1
+    task' = t
+    decide agent(task: t, transcript: none, turn: 1)
+  }
+
+  on Answered(r, conf, margin) {
+    require mode is Calling else reject "not-calling"
+    mode' = Reading
+  }
+
+  on NoAnswer {
+    require mode is Calling else reject "not-calling"
+    mode' = Stopped
+    why' = NoAnswer
+  }
+
+  on Abstained {
+    require mode is Calling else reject "not-calling"
+    mode' = Stopped
+    why' = Abstained
+  }
+
+  on Read(reading, c) {
+    require mode is Reading else reject "not-reading"
+    if reading == Tool {
+      mode' = Classifying
+      emit classify(call: c)
+    } else {
+      if reading == Final {
+        mode' = Done
+        why' = Final
+      } else {
+        if reading == Cutoff {
+          mode' = Stopped
+          why' = Cutoff
+        } else {
+          mode' = Stopped  // @child-unreadable
+          why' = Unreadable
+        }
+      }
+    }
+  }
+
+  // C8: the child's own classes; a class it has no effect for (Web, Spawn) is unlisted.
+  on Classified(cls, c) {
+    require mode is Classifying else reject "not-classifying"
+    mode' = Acting
+    match cls {
+      ReadInside => { emit read(call: c) }
+      Search => { emit search(call: c) }
+      ShellRead => { emit shellRead(call: c) }
+      WriteInside => { emit write(call: c) }
+      ShellWrite => { emit shellWrite(call: c) }
+      ShellDestroy => { emit shellDestroy(call: c) }
+      Outside => { emit outside(call: c) }  // @child-outside
+      Unknown => { emit unknown(call: c) }  // @child-unknown
+      _ => { emit unlisted(call: c) }
+    }
+  }
+
+  on Unclassified {
+    require mode is Classifying else reject "not-classifying"
+    mode' = Acting
+    emit unknown(call: none)
+  }
+
+  on ToolDone {
+    require mode is Acting else reject "not-acting"
+    mode' = Scanning  emit scan()  // @child-tool-done
+  }
+
+  on ToolFailed {
+    require mode is Acting else reject "not-acting"
+    mode' = Scanning
+    emit scan()
+  }
+
+  on Clean {
+    require mode is Scanning else reject "not-scanning"
+    mode' = Storing
+    emit keep()  // @child-clean
+  }
+
+  on Flagged {
+    require mode is Scanning else reject "not-scanning"
+    mode' = Storing
+    emit redact()  // @child-flagged
+  }
+
+  on Kept {
+    require mode is Storing else reject "not-storing"
+    if turns < 2 {
+      mode' = Ready
+    } else {
+      mode' = Stopped  why' = Bound  // @child-bound
+    }
+  }
+
+  on StoreFailed {
+    require mode is Storing else reject "not-storing"
+    mode' = Stopped
+    why' = Fault
+  }
+
+  on Next(tr) {
+    require mode is Ready else reject "not-ready"
+    mode' = Calling  // @child-next
+    if turns < 2 {
+      turns' = turns + 1
+      decide agent(task: task, transcript: tr, turn: turns + 1)
+    } else {
+      decide agent(task: task, transcript: tr, turn: 2)
+    }
+  }
+
+  // PS7.5a: no require, so the stop takes effect from every state that is not terminal.
+  on Stop(reason) {
+    mode' = Stopped  why' = Halted  // @child-stop
+  }
+
+  decision agent(task: Content, transcript: Content, turn: 1..2) -> Content {
+    provider "main"
+    prices "prices/main.json" max input tokens 20000 max tokens 2000 budget child
+    labels { egress:external }
+    timeout 60s
+    ok(r) -> Answered(r: r.answer, conf: r.conf, margin: r.margin)
+    failed -> NoAnswer()
+    abstained -> Abstained()
+  }
+
+  // Each effect exactly as Session's (PL1002, C8).
+  effect classify(call: Content) {
+    kind "tool.classify"
+    labels { read:store }
+    class none
+    retry { attempts 1 }
+    ok(r) -> Classified(cls: r.cls, c: r.call)
+    failed -> Unclassified()
+  }
+  effect read(call: Content) {
+    kind "fs.read"
+    labels { read:repo, exec, write:store }
+    class none
+    targets { exec: ["native-fs"], store: ["output"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect write(call: Content) {
+    kind "fs.write"
+    labels { write:workspace, exec, write:store }
+    class reversible
+    targets { exec: ["native-fs"], store: ["output"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect search(call: Content) {
+    kind "fs.search"
+    labels { read:repo, exec, write:store }
+    class none
+    targets { exec: ["native-fs"], store: ["output"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect shellRead(call: Content) {
+    kind "shell.read"
+    labels { read:repo, exec, write:store }
+    class none
+    targets { exec: ["native-shell"], store: ["output"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect shellWrite(call: Content) {
+    kind "shell.write"
+    labels { write:workspace, exec, write:store }
+    class reversible
+    targets { exec: ["native-shell"], store: ["output"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect shellDestroy(call: Content) {
+    kind "shell.destroy"
+    labels { write:workspace, exec, write:store }
+    class irreversible
+    targets { exec: ["native-shell"], store: ["output"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect outside(call: Content) {
+    kind "fs.outside"
+    labels { exec }
+    class none
+    targets { exec: ["native-fs"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect unknown(call: Content) {
+    kind "tool.unknown"
+    labels { exec }
+    class none
+    targets { exec: ["native-shell"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect unlisted(call: Content) {
+    kind "tool.unlisted"
+    labels { exec }
+    class none
+    targets { exec: ["native-tool"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect scan() {
+    kind "output.scan"
+    labels { read:private, read:store, write:store }
+    class none
+    targets { secrets: ["known-secrets"], store: ["output", "redacted"] }
+    retry { attempts 1 }
+    ok -> Clean()
+    failed -> Flagged()
+  }
+  effect keep() {
+    kind "output.keep"
+    labels { read:store, write:store }
+    class none
+    targets { store: ["output", "transcript"] }
+    retry { attempts 1 }
+    ok -> Kept()
+    failed -> StoreFailed()
+  }
+  effect redact() {
+    kind "output.redact"
+    labels { read:store, write:store }
+    class none
+    targets { store: ["output", "redacted", "transcript"] }
+    retry { attempts 1 }
+    ok -> Kept()
+    failed -> StoreFailed()
+  }
+
+  path property child-calls-bounded: count("decision.agent") <= 2
+  liveness child-ends: !(mode is Idle) leads to (mode is Done || mode is Stopped) under fair { Answered | NoAnswer | Abstained, Read, Classified | Unclassified, ToolDone | ToolFailed, Clean | Flagged, Kept | StoreFailed, Next }
+  step property child-stop-ends: action == Stop implies (post.mode == Stopped && post.why == Halted)
+  step property child-keep-only-clean: emits(keep) implies action == Clean
+  step property child-redact-only-flagged: emits(redact) implies action == Flagged
+  // N3: the child's tool rules, as the session's (R8, R9, R17).
+  step property child-read-inside: emits(read) implies (action == Classified && cls == ReadInside)
+  step property child-write-inside: emits(write) implies (action == Classified && cls == WriteInside)
+  step property child-search-class: emits(search) implies (action == Classified && cls == Search)
+  step property child-shell-read-class: emits(shellRead) implies (action == Classified && cls == ShellRead)
+  step property child-shell-write-class: emits(shellWrite) implies (action == Classified && cls == ShellWrite)
+  step property child-shell-destroy-class: emits(shellDestroy) implies (action == Classified && cls == ShellDestroy)
+  step property child-classify-after-tool: emits(classify) implies (action == Read && reading == Tool)
+  step property child-scan-after-tool: (action == ToolDone || action == ToolFailed) implies emits(scan)
+  invariant child-stopped-has-a-reason: mode is Stopped implies why != None
+}
+
+// C8: the child's own cap, 0.10 USD per run: one call at full limits (0.09) fits, a second does not. Its calls do not
+// count against the session's cap (R24, out).
+budget child {
+  cap usd 0.10 per run
+}
