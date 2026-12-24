@@ -1,0 +1,143 @@
+[check] exploring (pass 1)… 1424 states discovered, frontier 400, 11s elapsed
+[check] exploring (pass 2)… 1424 states discovered, frontier 400, 11s elapsed
+── <tmp>\src\agensh.policy.poly
+scope "agensh" (agensh): policy-types CLEAN · policy-lower CLEAN (32 obligation(s) in .poly/build/policies/agensh.policy.json) · consistency CLEAN (0 mandate(s); 0 discharge check(s)) · policy-admission CLEAN (coverage agensh.outside-denied: checked, agensh.outside-denied.unknown: checked, agensh.unknown-denied: checked, agensh.unknown-denied.unknown: checked, agensh.reads: checked, agensh.reads.unknown: checked, agensh.writes: checked, agensh.writes.unknown: checked, agensh.notes: checked, agensh.notes.unknown: checked, agensh.channel: checked, agensh.channel.unknown: checked, agensh.direct: checked, agensh.direct.unknown: checked, agensh.push: checked, agensh.push.unknown: checked, agensh.fetch: checked, agensh.fetch.unknown: checked, agensh.verify: checked, agensh.verify.unknown: checked, agensh.merge: checked, agensh.merge.unknown: checked, agensh.coordination: checked, agensh.coordination.unknown: checked, agensh.classify: checked, agensh.classify.unknown: checked, agensh.outputs: checked, agensh.outputs.unknown: checked, agensh.model-calls: checked, agensh.model-calls.unknown: checked, agensh.destroy-escalates: checked, agensh.destroy-escalates.unknown: checked) · policy-tv CLEAN (40 proposals over 1 state pairs agree) · regions CLEAN (lethal-trifecta: every path crosses a gate; credential-egress: every path crosses a gate; source-egress: every path crosses a gate) · never CLEAN (40 proposals over 1 policy states)
+  property  agensh.no-outside-file  policy-never  held
+  property  agensh.no-unknown-tool  policy-never  held
+verdict: CLEAN (exit 0)
+engines: sam-pattern 2.3.0, polygraph 8.4.0, polygraph sam-pattern (vendored) 2.3.0, poly-ref 0.0.0
+── <tmp>\src\agensh.poly
+agensh.poly:597  PL3002 STEP_PROPERTY  expire-revokes
+  step property expire-revokes is violated
+  witness (3 steps):
+    Open()               New/null/0/0/0/false/false/1     -> Open/null/0/0/0/false/false/1
+    Claim(Worker#1, 1)   Open/null/0/0/0/false/false/1    -> Held/Worker#1/1/1/0/true/false/1
+    Expire()             Held/Worker#1/1/1/0/true/false/1 -> Open/null/0/1/0/false/false/1
+agensh.poly:600  PL3002 STEP_PROPERTY  holder-lets-go
+  step property holder-lets-go is violated
+  witness (3 steps):
+    Open()               New/null/0/0/0/false/false/1     -> Open/null/0/0/0/false/false/1
+    Claim(Worker#1, 1)   Open/null/0/0/0/false/false/1    -> Held/Worker#1/1/1/0/true/false/1
+    Expire()             Held/Worker#1/1/1/0/true/false/1 -> Open/null/0/1/0/false/false/1
+agensh.poly:605  PL3001 INVARIANT_REACHABLE  grants-bounded
+  invariant grants-bounded is violated in a reachable state
+  witness (5 steps):
+    Open()                 New/null/0/0/0/false/false/1     -> Open/null/0/0/0/false/false/1
+    Claim(Worker#1, 1)     Open/null/0/0/0/false/false/1    -> Held/Worker#1/1/1/0/true/false/1
+    Release(Worker#1, 1)   Held/Worker#1/1/1/0/true/false/1 -> Open/null/0/1/0/false/false/1
+    Claim(Worker#1, 1)     Open/null/0/1/0/false/false/1    -> Held/Worker#1/1/2/0/true/false/1
+    Expire()               Held/Worker#1/1/2/0/true/false/1 -> Open/null/0/2/0/false/false/1
+agensh.poly:763  PL5401 CONFIGURATION_INVARIANT  no-two-holders
+  configuration invariant no-two-holders is violated in a reachable global state
+  witness (8 global steps):
+    input   Open@t1
+    input   Want@w1
+    input   Want@w2
+    deliver Claim(w1, 1) -> t1
+    input   Expire@t1
+    deliver Claim(w2, 2) -> t1
+    deliver Granted(1, t1, 1) -> w1
+    deliver Granted(1, t1, 2) -> w2
+agensh.poly:757  PL5301 TRANSIT_BOUND_HIT  transit
+  a step would put 6 messages in transit, above the bound 5; it is not explored
+  witness (13 global steps):
+    input   Open@t1
+    input   Want@w1
+    input   Want@w2
+    input   NoAnswer@w1
+    input   NoAnswer@w2
+    deliver Claim(w1, 1) -> t1
+    input   Expire@t1
+    deliver Claim(w2, 2) -> t1
+    input   Deadline@t1
+    deliver Granted(1, t1, 1) -> w1
+    input   Want@w1
+    deliver Granted(1, t1, 2) -> w2
+    input   Want@w2
+  no test export until M4
+Session: parse-type CLEAN · lower CLEAN · validate CLEAN · translation-validation CLEAN (45540 transitions and 1120284 property evaluations agree) · model-check CLEAN (506 states explored) · deadlock CLEAN (506 states) · liveness CLEAN (1 property under weak fairness (PS6.4)) · effects CLEAN (50000 paths, 66 states, bounded) · decisions CLEAN (1 decision, each answer at each interval of its confidence and margin (PD1.4b); the completion step alone (S75))
+  retry-safe  shell.destroy  irreversible, attempts 1, at most once
+  retry-safe  board.note  irreversible, attempts 1, at most once
+  retry-safe  chat.post  irreversible, attempts 1, at most once
+  retry-safe  chat.direct  irreversible, attempts 1, at most once
+  class  board.note  irreversible
+  class  chat.post  irreversible
+  class  chat.direct  irreversible
+  class  git.push  reversible
+  property  calls-bounded  path  held
+  property  ends  liveness  held
+  property  final-ends  step  held
+  property  abstained-ends  step  held
+  property  classify-after-tool  step  held
+  property  read-inside  step  held
+  property  write-inside  step  held
+  property  search-class  step  held
+  property  shell-read-class  step  held
+  property  shell-write-class  step  held
+  property  shell-destroy-class  step  held
+  property  note-class  step  held
+  property  board-read-class  step  held
+  property  post-class  step  held
+  property  direct-class  step  held
+  property  push-class  step  held
+  property  sync-class  step  held
+  property  coord-class  step  held
+  property  push-own-1  never  held
+  property  push-own-2  never  held
+  property  push-own-3  never  held
+  property  sync-own-1  never  held
+  property  sync-own-2  never  held
+  property  sync-own-3  never  held
+  property  retire-requests  step  held
+  property  scan-after-tool  step  held
+  property  keep-only-clean  step  held
+  property  redact-only-flagged  step  held
+  property  stopped-has-a-reason  invariant  held
+  property  done-is-final  invariant  held
+SubTask: parse-type CLEAN · lower CLEAN · validate CLEAN · translation-validation CLEAN (76944 transitions and 630208 property evaluations agree) · model-check FINDINGS (1832 states explored) · deadlock CLEAN (1832 states) · liveness CLEAN (1 property under weak fairness (PS6.4)) · effects CLEAN (50000 paths, 1832 states, bounded)
+  retry-safe  git.merge  irreversible, attempts 1, at most once
+  class  git.merge  irreversible
+  note: polyrun reports identity-accept-emits at Claim({"from":"Worker#1","w":1}), a step whose only intents are sends: not counted (S63), confirmed by poly-ref
+  property  open-has-no-holder  invariant  held
+  property  held-is-leased  invariant  held
+  property  expire-revokes  step  finding PL3002
+  property  held-has-holder  invariant  held
+  property  grant-only-open  step  held
+  property  holder-lets-go  step  finding PL3002
+  property  verify-only-for-holder  step  held
+  property  merge-after-pass  step  held
+  property  checks-bounded  path  held
+  property  merges-bounded  path  held
+  property  grants-bounded  invariant  finding PL3001
+  property  deadline-ends  step  held
+  property  late-ends  step  held
+  property  no-merge-after-deadline  step  held
+  property  task-ends  liveness  held
+Worker: parse-type CLEAN · lower CLEAN · validate CLEAN · translation-validation CLEAN (18020 transitions and 36676 property evaluations agree) · model-check CLEAN (212 states explored) · deadlock CLEAN (212 states) · effects CLEAN (no path property, so polyrun check-effects did not run; PL4002 decided by poly-ref alone (S38))
+  property  want-only-idle  step  held
+  property  submit-only-holding  step  held
+worker.Budget: parse-type CLEAN · lower CLEAN · validate CLEAN · translation-validation CLEAN (2976 transitions and 15456 property evaluations agree) · model-check CLEAN (96 states explored) · deadlock CLEAN (96 states)
+  property  within-cap  invariant  held
+  property  spent-is-final  invariant  held
+  property  reserve-fits  step  held
+  property  cap-fixed  step  held
+  property  settle-charges-actual  step  held
+  property  overrun-recorded  step  held
+  property  spent-only-by-settle  step  held
+configuration pair: configuration FINDINGS (162666 global states, 3115576 global steps; liveness under delivery fairness per message value (PS13.2b, PS14.2))
+  vacuous: revoked-releases, its antecedent t1.st == Revoking is never true (PT12.3)
+  property  no-two-holders  invariant  finding PL5401
+  property  holder-is-submitted  invariant  held
+  property  revoked-releases  liveness  vacuous
+  property  task-ends  liveness  held
+  property  asking-answered-1  liveness  held
+  property  asking-answered-2  liveness  held
+verdict: FINDINGS (exit 1)  agensh.Session  over turns ∈ 0..4; slot ∈ 0..3; Start.t ∈ {null, "sha256:0000000000000000000000000000000000000000000000000000000000000001", "sha256:0000000000000000000000000000000000000000000000000000000000000002"}; Start.w ∈ 0..3; Answered.r ∈ {null, "sha256:0000000000000000000000000000000000000000000000000000000000000001", "sha256:0000000000000000000000000000000000000000000000000000000000000002"}; Answered.conf ∈ {0}; Answered.margin ∈ {0}; Read.reading ∈ Reading; Read.c ∈ {null, "sha256:0000000000000000000000000000000000000000000000000000000000000001", "sha256:0000000000000000000000000000000000000000000000000000000000000002"}; Classified.cls ∈ Class; Classified.c ∈ {null, "sha256:0000000000000000000000000000000000000000000000000000000000000001", "sha256:0000000000000000000000000000000000000000000000000000000000000002"}; Next.tr ∈ {null, "sha256:0000000000000000000000000000000000000000000000000000000000000001", "sha256:0000000000000000000000000000000000000000000000000000000000000002"}; 2 content representatives and none (PS4.1f); 506 states; kernel assumptions K7
+         agensh.SubTask  over who ∈ 0..3; claims ∈ 0..2; fails ∈ 0..2; id ∈ 1..8; Number.n ∈ 1..8; Claim.from ∈ {none, Worker#1, Worker#2}; Claim.w ∈ 1..3; Release.from ∈ {none, Worker#1, Worker#2}; Release.c ∈ {1, 2}; Released.from ∈ {none, Worker#1, Worker#2}; Released.c ∈ {1, 2}; Submit.from ∈ {none, Worker#1, Worker#2}; Submit.c ∈ {1, 2}; 1832 states; kernel assumptions K7
+         agensh.Worker  over slot ∈ 1..3; at ∈ 0..8; grant ∈ 0..2; Begin.w ∈ 1..3; Want.t ∈ {none, SubTask#1, SubTask#2}; Granted.n ∈ 1..8; Granted.t ∈ {none, SubTask#1, SubTask#2}; Granted.c ∈ {1, 2}; Refused.t ∈ {none, SubTask#1, SubTask#2}; Rejected.t ∈ {none, SubTask#1, SubTask#2}; Rejected.c ∈ {1, 2}; Merged.t ∈ {none, SubTask#1, SubTask#2}; Merged.c ∈ {1, 2}; Closed.t ∈ {none, SubTask#1, SubTask#2}; Closed.c ∈ {1, 2}; Revoked.t ∈ {none, SubTask#1, SubTask#2}; Revoked.c ∈ {1, 2}; 212 states; kernel assumptions K7
+         agensh.worker.Budget  over cap ∈ 0..3; spent ∈ 0..18; reserved ∈ 0..3; overrun ∈ 0..15; Open.limit ∈ 0..3; Reserve.r ∈ 1..3; Settle.r ∈ 1..3; Settle.actual ∈ 0..6; Release.r ∈ 1..3; 96 states; kernel assumptions K7
+         agensh.pair  over t1: SubTask, w1: Worker, w2: Worker; transit ≤ 5; 162666 global states; kernel assumptions K1, K2, K4, K7, K8
+         Worker: emission without a state change (PL4002) decided by poly-ref alone (polyrun check-effects did not run: no path property, S38, or the machine spawns detached children, S60)
+engines: sam-pattern 2.3.0, polygraph 8.4.0, polygraph sam-pattern (vendored) 2.3.0, poly-ref 0.0.0
+handlers: lint CLEAN over 6 files (PT6.5)
+project agensh: FINDINGS (exit 1) over 2 modules

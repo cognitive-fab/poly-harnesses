@@ -3,6 +3,7 @@
 ## 0.2.0 (unreleased)
 
 - **native**: the harness native to poly, added. It keeps what the harnesses before it showed and states its rules as properties from the start: a loop of at most 4 model calls, tools as classes with a certified classifier, the context as a declaration with every tool output scanned for credentials, one subagent in its own module with narrowed grants and a stop, and memory that a person signs before a later session reads it. It needs poly v1.8.1. Its check is `CLEAN` with 82 properties held, and its tests: 262 of 262 pass.
+- **agensh**: a rebuild of Agensh's cooperation protocol, from its public documents, added. A team of equal workers with no orchestrator shares a repository, a channel and a board. A claim on a sub-task is a lock held by the sub-task, so "no two workers hold one sub-task" is proved for two workers on one sub-task, in every order of requests and messages. It needs poly v1.8.1. Its check is `CLEAN` with 62 properties held. Of its 82 tests 79 pass and 3 are skipped: cases the test host cannot reach, as its README says.
 - `docs/gaps.md` lists G9 (checking the joint loop) and G11 (adopting what the agent wrote for itself), which native cites.
 
 ## 0.1.0 (unreleased)

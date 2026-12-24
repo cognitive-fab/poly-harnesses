@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Agent harnesses written in poly: a core loop, a rebuild of Pi, a rebuild of DeepSeek Harness and a harness native to poly, each checked by poly before it runs.",
+  "description": "Agent harnesses written in poly: a core loop, a rebuild of Pi, a rebuild of DeepSeek Harness, a harness native to poly and a rebuild of Agensh's cooperation protocol, each checked by poly before it runs.",
   "license": "Apache-2.0",
   "engines": {
     "node": ">=22.13.0"
@@ -13,6 +13,8 @@
     "test:pi": "node --no-warnings --test \"harnesses/pi/test/*.test.mjs\"",
     "test:dsh": "node --no-warnings --test harnesses/dsh/test/check.test.mjs harnesses/dsh/test/classifier.test.mjs harnesses/dsh/test/r1.test.mjs harnesses/dsh/test/runtime.test.mjs harnesses/dsh/test/w1.test.mjs harnesses/dsh/test/w2.test.mjs harnesses/dsh/test/w3.test.mjs",
     "test:dsh-corpus": "node --no-warnings --test harnesses/dsh/test/r1-corpus.test.mjs",
-    "test:native": "node --no-warnings --test --test-concurrency=1 \"harnesses/native/test/*.test.mjs\""
+    "test:native": "node --no-warnings --test --test-concurrency=1 \"harnesses/native/test/*.test.mjs\"",
+    "test:agensh": "node --no-warnings --test --test-isolation=none harnesses/agensh/test/classifier.test.mjs harnesses/agensh/test/context.test.mjs harnesses/agensh/test/tools.test.mjs harnesses/agensh/test/protocol.test.mjs harnesses/agensh/test/merge.test.mjs harnesses/agensh/test/lifecycle.test.mjs harnesses/agensh/test/shape.test.mjs harnesses/agensh/test/replay.test.mjs",
+    "test:agensh-checks": "node --no-warnings --test harnesses/agensh/test/check.test.mjs"
   }
 }

@@ -1,0 +1,775 @@
+// H9, agensh (harnesses/agensh/SPEC.md): a poly rebuild of Agensh's cooperation protocol. Three machines of one
+// concern each: the worker's loop `Session` (C4), the sub-task `SubTask`, which holds its own claim, check and merge
+// (C6), and the protocol's view of one worker slot, `Worker` (C7). The configuration `pair` (C8) checks two workers on
+// one sub-task. No machine starts, stops or assigns work to a worker: the host does (A2, A6). A tagged line (// @name)
+// is where a seeded fault of C17 edits.
+module agensh
+
+// A taint for every body the runtime stores, which a decision over a Content needs (S302). Every part of the context is
+// clean (C10).
+audience { clean < secret }
+
+enum Mode { Idle, Calling, Reading, Classifying, Acting, Scanning, Storing, Ready, Done, Stopped }
+
+enum Reading { Tool, Final, Unreadable }
+
+enum Why { None, Final, Abstained, Bound, NoAnswer, Unreadable, Fault, Retired, Halted }
+
+enum Class { ReadInside, WriteInside, Search, ShellRead, ShellWrite, ShellDestroy, Note, BoardRead, Post, Direct, Push, Sync, Coord, Retire, Outside, Unknown }
+
+enum TSt { New, Open, Held, Revoking, Verifying, Merging, Merged, Failed, Unfinished }
+
+enum WSt { Idle, Asking, Lapsed, Holding, Submitted, Gone }
+
+// C4: one worker generation's loop: one kickoff, at most 4 model calls, one end.
+machine Session {
+  state {
+    mode  : Mode    = Idle
+    turns : 0..4    = 0
+    why   : Why     = None
+    slot  : 0..3    = 0
+    task  : Content = none
+  }
+
+  terminal mode in { Done, Stopped }
+
+  action Start(t: Content, w: 0..3)
+  action Answered(r: Content, conf: Conf, margin: Conf)
+  action NoAnswer()
+  action Abstained()
+  action Read(reading: Reading, c: Content)
+  action Classified(cls: Class, c: Content)
+  action Unclassified()
+  action ToolDone()
+  action ToolFailed()
+  action Clean()
+  action Flagged()
+  action Kept()
+  action StoreFailed()
+  action Next(tr: Content)
+  action Halt()
+
+  on Start(t, w) {
+    require mode is Idle else reject "not-idle"
+    require w >= 1 else reject "no-slot"
+    mode' = Calling
+    turns' = 1
+    task' = t
+    slot' = w
+    decide agent(task: t, transcript: none, turn: 1)
+  }
+
+  on Answered(r, conf, margin) {
+    require mode is Calling else reject "not-calling"
+    mode' = Reading
+  }
+
+  on NoAnswer {
+    require mode is Calling else reject "not-calling"
+    mode' = Stopped
+    why' = NoAnswer
+  }
+
+  // S593: the model said it cannot decide, and no person approved in time.
+  on Abstained {
+    require mode is Calling else reject "not-calling"
+    mode' = Stopped
+    why' = Abstained  // @abstained
+  }
+
+  // A1: the host reads the answer.
+  on Read(reading, c) {
+    require mode is Reading else reject "not-reading"
+    if reading == Tool {
+      mode' = Classifying
+      emit classify(call: c)
+    } else {
+      if reading == Final {
+        mode' = Done
+        why' = Final  // @final
+      } else {
+        mode' = Stopped  // @unreadable
+        why' = Unreadable
+      }
+    }
+  }
+
+  // C5: each class is one effect kind. A retire ends the session in the step that requests it.
+  on Classified(cls, c) {
+    require mode is Classifying else reject "not-classifying"
+    if cls == Retire {
+      mode' = Stopped
+      why' = Retired
+      emit coord(call: c)  // @retire
+    } else {
+      mode' = Acting
+      if cls == Outside {
+        emit outside(call: c)  // @outside
+      } else {
+        if cls == Unknown {
+          emit unknown(call: c)  // @unknown
+        } else {
+          match cls {
+            ReadInside => { emit read(call: c) }
+            WriteInside => { emit write(call: c) }
+            Search => { emit search(call: c) }
+            ShellRead => { emit shellRead(call: c) }
+            ShellWrite => { emit shellWrite(call: c) }
+            ShellDestroy => { emit shellDestroy(call: c) }
+            Note => { emit note(call: c) }
+            BoardRead => { emit boardRead(call: c) }
+            Post => { emit post(call: c) }
+            Direct => { emit direct(call: c) }
+            Push => { emit push(w: slot) }  // @push
+            Sync => { emit sync(w: slot) }  // @sync
+            Coord => { emit coord(call: c) }
+            Retire => { emit coord(call: c) }
+            Outside => { emit outside(call: c) }
+            Unknown => { emit unknown(call: c) }
+          }
+        }
+      }
+    }
+  }
+
+  // A call the classifier could not read is an unknown one.
+  on Unclassified {
+    require mode is Classifying else reject "not-classifying"
+    mode' = Acting
+    emit unknown(call: none)
+  }
+
+  // Every tool completion, a deny included, goes through the scan (C4, C5).
+  on ToolDone {
+    require mode is Acting else reject "not-acting"
+    mode' = Scanning  emit scan()  // @tool-done
+  }
+
+  on ToolFailed {
+    require mode is Acting else reject "not-acting"
+    mode' = Scanning
+    emit scan()
+  }
+
+  on Clean {
+    require mode is Scanning else reject "not-scanning"
+    mode' = Storing
+    emit keep()  // @clean
+  }
+
+  on Flagged {
+    require mode is Scanning else reject "not-scanning"
+    mode' = Storing
+    emit redact()  // @flagged
+  }
+
+  on Kept {
+    require mode is Storing else reject "not-storing"
+    if turns < 4 {
+      mode' = Ready
+    } else {
+      mode' = Stopped  why' = Bound  // @bound
+    }
+  }
+
+  on StoreFailed {
+    require mode is Storing else reject "not-storing"
+    mode' = Stopped
+    why' = Fault
+  }
+
+  // A3: the host hands in the transcript and the worker's events.
+  on Next(tr) {
+    require mode is Ready else reject "not-ready"
+    mode' = Calling  // @next
+    // Ready is reached only below the bound; the second branch keeps turns in its type, so that a seeded fault which
+    // reaches Ready at the bound is seen by calls-bounded alone (core-loop's lesson).
+    if turns < 4 {
+      turns' = turns + 1
+      decide agent(task: task, transcript: tr, turn: turns + 1)
+    } else {
+      decide agent(task: task, transcript: tr, turn: 4)
+    }
+  }
+
+  on Halt {
+    require !(mode is Done) && !(mode is Stopped) else reject "ended"
+    mode' = Stopped  why' = Halted  // @halt
+  }
+
+  decision agent(task: Content, transcript: Content, turn: 1..4) -> Content {
+    provider "main"
+    prices "prices/main.json" max input tokens 20000 max tokens 2000 budget worker
+    labels { egress:external }
+    timeout 60s
+    ok(r) -> Answered(r: r.answer, conf: r.conf, margin: r.margin)
+    failed -> NoAnswer()
+    abstained -> Abstained()
+  }
+
+  effect classify(call: Content) {
+    kind "tool.classify"
+    labels { read:store }
+    class none
+    retry { attempts 1 }
+    ok(r) -> Classified(cls: r.cls, c: r.call)
+    failed -> Unclassified()
+  }
+  effect read(call: Content) {
+    kind "fs.read"
+    labels { read:repo, exec, write:store }
+    class none
+    targets { exec: ["agensh-fs"], store: ["output"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect write(call: Content) {
+    kind "fs.write"
+    labels { write:workspace, exec, write:store }
+    class reversible
+    targets { exec: ["agensh-fs"], store: ["output"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect search(call: Content) {
+    kind "fs.search"
+    labels { read:repo, exec, write:store }
+    class none
+    targets { exec: ["agensh-fs"], store: ["output"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect shellRead(call: Content) {
+    kind "shell.read"
+    labels { read:repo, exec, write:store }
+    class none
+    targets { exec: ["agensh-shell"], store: ["output"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect shellWrite(call: Content) {
+    kind "shell.write"
+    labels { write:workspace, exec, write:store }
+    class reversible
+    targets { exec: ["agensh-shell"], store: ["output"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect shellDestroy(call: Content) {
+    kind "shell.destroy"
+    labels { write:workspace, exec, write:store }
+    class irreversible
+    targets { exec: ["agensh-shell"], store: ["output"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect note(call: Content) {
+    kind "board.note"
+    labels { egress:external, write:store }
+    class irreversible
+    targets { egress: exact "http://board:8080/notes", store: ["output"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect boardRead(call: Content) {
+    kind "board.read"
+    labels { read:store, write:store }
+    class none
+    targets { store: ["board", "output"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect post(call: Content) {
+    kind "chat.post"
+    labels { egress:external, write:store }
+    class irreversible
+    targets { egress: exact "http://mattermost:8065/posts", store: ["output"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect direct(call: Content) {
+    kind "chat.direct"
+    labels { egress:external, write:store }
+    class irreversible
+    targets { egress: exact "http://mattermost:8065/directs", store: ["output"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect push(w: 0..3) {
+    kind "git.push"
+    labels { egress:external, read:repo, write:store }
+    class reversible
+    targets { egress: exact "http://gitea:3000/push", store: ["output"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect sync(w: 0..3) {
+    kind "git.fetch"
+    labels { write:workspace, write:store }
+    class reversible
+    targets { store: ["fetch", "output"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect coord(call: Content) {
+    kind "coord.request"
+    labels { write:store }
+    class none
+    targets { store: ["requests", "output"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect outside(call: Content) {
+    kind "fs.outside"
+    labels { exec }
+    class none
+    targets { exec: ["agensh-fs"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect unknown(call: Content) {
+    kind "tool.unknown"
+    labels { exec }
+    class none
+    targets { exec: ["agensh-shell"] }
+    retry { attempts 1 }
+    ok -> ToolDone()
+    failed -> ToolFailed()
+  }
+  effect scan() {
+    kind "output.scan"
+    labels { read:private, read:store, write:store }
+    class none
+    targets { secrets: ["known-secrets"], store: ["output"] }
+    retry { attempts 1 }
+    ok -> Clean()
+    failed -> Flagged()
+  }
+  effect keep() {
+    kind "output.keep"
+    labels { read:store, write:store }
+    class none
+    targets { store: ["output", "transcript"] }
+    retry { attempts 1 }
+    ok -> Kept()
+    failed -> StoreFailed()
+  }
+  effect redact() {
+    kind "output.redact"
+    labels { read:store, write:store }
+    class none
+    targets { store: ["output", "redacted", "transcript"] }
+    retry { attempts 1 }
+    ok -> Kept()
+    failed -> StoreFailed()
+  }
+
+  path property calls-bounded: count("decision.agent") <= 4
+  liveness ends: !(mode is Idle) leads to (mode is Done || mode is Stopped) under fair { Answered | NoAnswer | Abstained, Read, Classified | Unclassified, ToolDone | ToolFailed, Clean | Flagged, Kept | StoreFailed, Next }
+  step property final-ends: (action == Read && reading == Final) implies (!emits(classify) && !emits(read) && !emits(write) && !emits(search) && !emits(shellRead) && !emits(shellWrite) && !emits(shellDestroy) && !emits(note) && !emits(boardRead) && !emits(post) && !emits(direct) && !emits(push) && !emits(sync) && !emits(coord) && !emits(outside) && !emits(unknown) && !emits(scan) && !emits(keep) && !emits(redact))
+  step property abstained-ends: action == Abstained implies (post.mode == Stopped && !emits(classify) && !emits(read) && !emits(write) && !emits(search) && !emits(shellRead) && !emits(shellWrite) && !emits(shellDestroy) && !emits(note) && !emits(boardRead) && !emits(post) && !emits(direct) && !emits(push) && !emits(sync) && !emits(coord) && !emits(outside) && !emits(unknown) && !emits(scan) && !emits(keep) && !emits(redact))
+  step property classify-after-tool: emits(classify) implies (action == Read && reading == Tool)
+  step property read-inside: emits(read) implies (action == Classified && cls == ReadInside)
+  step property write-inside: emits(write) implies (action == Classified && cls == WriteInside)
+  step property search-class: emits(search) implies (action == Classified && cls == Search)
+  step property shell-read-class: emits(shellRead) implies (action == Classified && cls == ShellRead)
+  step property shell-write-class: emits(shellWrite) implies (action == Classified && cls == ShellWrite)
+  step property shell-destroy-class: emits(shellDestroy) implies (action == Classified && cls == ShellDestroy)
+  step property note-class: emits(note) implies (action == Classified && cls == Note)
+  step property board-read-class: emits(boardRead) implies (action == Classified && cls == BoardRead)
+  step property post-class: emits(post) implies (action == Classified && cls == Post)
+  step property direct-class: emits(direct) implies (action == Classified && cls == Direct)
+  step property push-class: emits(push) implies (action == Classified && cls == Push)
+  step property sync-class: emits(sync) implies (action == Classified && cls == Sync)
+  step property coord-class: emits(coord) implies (action == Classified && (cls == Coord || cls == Retire))
+  never push-own-1: emit push(w: 1) while slot != 1
+  never push-own-2: emit push(w: 2) while slot != 2
+  never push-own-3: emit push(w: 3) while slot != 3
+  never sync-own-1: emit sync(w: 1) while slot != 1
+  never sync-own-2: emit sync(w: 2) while slot != 2
+  never sync-own-3: emit sync(w: 3) while slot != 3
+  step property retire-requests: post.why == Retired implies emits(coord)
+  step property scan-after-tool: (action == ToolDone || action == ToolFailed) implies emits(scan)
+  step property keep-only-clean: emits(keep) implies action == Clean
+  step property redact-only-flagged: emits(redact) implies action == Flagged
+  invariant stopped-has-a-reason: mode is Stopped implies why != None
+  invariant done-is-final: mode is Done implies why == Final
+}
+
+// C6: one sub-task. It holds its own claim, its own check and its own merge. Every message about a grant carries the
+// grant's number (AG1).
+machine SubTask {
+  state {
+    st     : TSt         = New
+    holder : Ref<Worker> = none
+    who    : 0..3        = 0
+    claims : 0..2        = 0
+    fails  : 0..2        = 0
+    leased : bool        = false
+    late   : bool        = false
+    id     : 1..8        = 1
+  }
+
+  terminal st in { Merged, Failed, Unfinished }
+
+  action Number(n: 1..8)
+  action Open()
+  action Claim(from: Ref<Worker>, w: 1..3)
+  action Release(from: Ref<Worker>, c: 1..2)
+  action Expire()
+  action Released(from: Ref<Worker>, c: 1..2)
+  action Submit(from: Ref<Worker>, c: 1..2)
+  action Passed()
+  action Unverified()
+  action Landed()
+  action Unlanded()
+  action Deadline()
+
+  // AG2: the creation action. v1.8 creates an instance with its declared starting values, so the host gives
+  // the sub-task its number here, before Open. It is not an input of pair, whose t1 starts with id 1.
+  on Number(n) {
+    require st == New else reject "not-new"
+    id' = n
+  }
+
+  on Open {
+    require st == New else reject "not-new"
+    st' = Open
+    after 6h -> Deadline() as deadline  // @deadline
+  }
+
+  // Every claim to a sub-task that has not ended is answered. A claim names its worker: one from no address cannot be
+  // answered, and would grant to no one (AG2).
+  on Claim(from, w) {
+    require from != none else reject "no-worker"
+    if st == Open && claims < 2 {  // @grant
+      st' = Held
+      holder' = from  // @holder
+      who' = w
+      claims' = claims + 1
+      leased' = true  after 1h -> Expire() as lease  // @lease
+      send from <- Granted(n: id, t: self, c: claims + 1)
+    } else {
+      send from <- Refused(t: self)
+    }
+  }
+
+  on Release(from, c) {
+    require st == Held || st == Revoking else reject "not-held"
+    require from == holder && c == claims else reject "not-holder"
+    holder' = none  who' = 0  // @release
+    if st == Held {
+      leased' = false
+      cancel lease
+    }
+    if claims == 2 { st' = Failed } else { st' = Open }  // @reopen
+  }
+
+  on Expire {
+    require st == Held else reject "not-held"
+    st' = Revoking  leased' = false  send holder <- Revoked(t: self, c: claims)  // @expire
+  }
+
+  on Released(from, c) {
+    require st == Revoking else reject "not-revoking"
+    require from == holder && c == claims else reject "not-holder"
+    holder' = none
+    who' = 0
+    if claims == 2 { st' = Failed } else { st' = Open }
+  }
+
+  on Submit(from, c) {
+    require st == Held else reject "not-held"
+    require from == holder && c == claims else reject "not-holder"  // @submit-from
+    st' = Verifying
+    leased' = false
+    cancel lease
+    emit verify(w: who)  // @verify
+  }
+
+  on Passed {
+    require st == Verifying else reject "not-verifying"
+    if late {  // @passed-late
+      st' = Unfinished
+      send holder <- Closed(t: self, c: claims)
+    } else {
+      st' = Merging
+      emit merge(w: who)
+    }
+  }
+
+  // Back (C6): a failed check or merge.
+  on Unverified {
+    require st == Verifying else reject "not-verifying"
+    fails' = fails + 1  // @fails
+    if late {  // @back-late
+      st' = Unfinished
+      send holder <- Closed(t: self, c: claims)
+    } else {
+      if fails == 1 {
+        st' = Failed
+        send holder <- Closed(t: self, c: claims)
+      } else {
+        st' = Held
+        leased' = true
+        after 1h -> Expire() as lease
+        send holder <- Rejected(t: self, c: claims)
+      }
+    }
+  }
+
+  on Landed {
+    require st == Merging else reject "not-merging"
+    st' = Merged
+    send holder <- Merged(t: self, c: claims)
+  }
+
+  on Unlanded {
+    require st == Merging else reject "not-merging"
+    fails' = fails + 1  // @unlanded-fails
+    if late {  // @unlanded-late
+      st' = Unfinished
+      send holder <- Closed(t: self, c: claims)
+    } else {
+      if fails == 1 {
+        st' = Failed
+        send holder <- Closed(t: self, c: claims)
+      } else {
+        st' = Held  leased' = true  after 1h -> Expire() as lease  send holder <- Rejected(t: self, c: claims)  // @unlanded
+      }
+    }
+  }
+
+  on Deadline {
+    require st in { Open, Held, Revoking, Verifying, Merging } else reject "ended"
+    if st == Open {
+      st' = Unfinished  // @deadline-open
+    } else {
+      if st == Held {
+        st' = Unfinished  holder' = none  who' = 0  leased' = false  cancel lease  send holder <- Closed(t: self, c: claims)  // @deadline-held
+      } else {
+        if st == Revoking {
+          st' = Unfinished
+          holder' = none
+          who' = 0
+        } else {
+          late' = true
+        }
+      }
+    }
+  }
+
+  effect verify(w: 1..3) {
+    kind "work.verify"
+    labels { read:repo, exec, write:store }
+    class none
+    targets { exec: ["agensh-check"], store: ["checks"] }
+    retry { attempts 1 }
+    ok -> Passed()
+    failed -> Unverified()
+  }
+  effect merge(w: 1..3) {
+    kind "git.merge"
+    labels { egress:external, write:store }
+    class irreversible
+    targets { egress: exact "http://gitea:3000/merge", store: ["checks"] }
+    retry { attempts 1 }
+    ok -> Landed()
+    failed -> Unlanded()
+  }
+
+  invariant open-has-no-holder: (st is New || st is Open) implies (holder == none && who == 0)
+  invariant held-is-leased: st is Held implies leased
+  step property expire-revokes: (action == Expire && pre.st == Held) implies post.st == Revoking
+  invariant held-has-holder: (st is Held || st is Revoking || st is Verifying || st is Merging) implies (holder != none && who != 0)
+  step property grant-only-open: (action == Claim && post.claims > pre.claims) implies pre.st == Open
+  step property holder-lets-go: (pre.holder != none && post.holder == none) implies ((action == Release && from == pre.holder && c == pre.claims) || (action == Released && from == pre.holder && c == pre.claims) || (action == Deadline && (pre.st == Held || pre.st == Revoking)))
+  step property verify-only-for-holder: emits(verify) implies (action == Submit && pre.st == Held && from == pre.holder)
+  step property merge-after-pass: emits(merge) implies action == Passed
+  path property checks-bounded: count("work.verify") <= 2
+  path property merges-bounded: count("git.merge") <= 2
+  invariant grants-bounded: st is Open implies claims < 2
+  step property deadline-ends: (action == Deadline && (pre.st == Open || pre.st == Held || pre.st == Revoking)) implies (post.st == Unfinished && post.holder == none)
+  step property late-ends: ((action == Passed || action == Unverified || action == Unlanded) && pre.late) implies post.st == Unfinished
+  step property no-merge-after-deadline: emits(merge) implies !pre.late
+  liveness task-ends: !(st is New) leads to (st is Merged || st is Failed || st is Unfinished) under fair { Deadline, Expire, Passed | Unverified, Landed | Unlanded, Release | Released }
+}
+
+// C7: one worker slot's generation, as the protocol sees it.
+machine Worker {
+  state {
+    mode  : WSt          = Idle
+    on    : Ref<SubTask> = none
+    slot  : 1..3         = 1
+    at    : 0..8         = 0
+    grant : 0..2         = 0
+    begun : bool         = false
+  }
+
+  terminal mode == Gone
+
+  action Begin(w: 1..3)
+  action Want(t: Ref<SubTask>)
+  action NoAnswer()
+  action Granted(n: 1..8, t: Ref<SubTask>, c: 1..2)
+  action Refused(t: Ref<SubTask>)
+  action Submit()
+  action Drop()
+  action Rejected(t: Ref<SubTask>, c: 1..2)
+  action Merged(t: Ref<SubTask>, c: 1..2)
+  action Closed(t: Ref<SubTask>, c: 1..2)
+  action Revoked(t: Ref<SubTask>, c: 1..2)
+  action Retire()
+
+  // AG2: the creation action, which gives the worker its slot, once and first. It is not an input of pair, whose
+  // workers start begun.
+  on Begin(w) {
+    require !begun && mode == Idle && on == none else reject "begun"
+    slot' = w
+    begun' = true
+  }
+
+  on Want(t) {
+    require begun else reject "not-begun"
+    require mode == Idle else reject "busy"  // @want
+    require t != none else reject "no-task"
+    mode' = Asking
+    on' = t
+    send t <- Claim(from: self, w: slot)
+    after 1m -> NoAnswer() as ask
+  }
+
+  on NoAnswer {
+    require mode == Asking else reject "not-asking"
+    mode' = Lapsed
+  }
+
+  on Granted(n, t, c) {
+    require (mode == Asking || mode == Lapsed) && t == on else reject "not-asking"
+    if mode == Asking {  // @lapsed-grant
+      mode' = Holding
+      at' = n
+      grant' = c
+      cancel ask
+    } else {
+      mode' = Idle
+      on' = none
+      send t <- Release(from: self, c: c)
+    }
+  }
+
+  on Refused(t) {
+    require (mode == Asking || mode == Lapsed) && t == on else reject "not-asking"
+    mode' = Idle  on' = none  // @refused
+    if mode == Asking {
+      cancel ask
+    }
+  }
+
+  on Submit {
+    require mode == Holding else reject "not-holding"  // @submit
+    mode' = Submitted  // @submitted
+    send on <- Submit(from: self, c: grant)
+  }
+
+  on Drop {
+    require mode == Holding else reject "not-holding"
+    mode' = Idle
+    on' = none
+    at' = 0
+    grant' = 0
+    send on <- Release(from: self, c: grant)
+  }
+
+  on Rejected(t, c) {
+    require mode == Submitted && t == on && c == grant else reject "not-submitted"
+    mode' = Holding
+  }
+
+  on Merged(t, c) {
+    require mode == Submitted && t == on && c == grant else reject "not-submitted"
+    mode' = Idle
+    on' = none
+    at' = 0
+    grant' = 0
+  }
+
+  on Closed(t, c) {
+    require t == on && (mode == Asking || ((mode == Holding || mode == Submitted) && c == grant)) else reject "not-holding"
+    if mode == Asking {
+      mode' = Lapsed
+      cancel ask
+    } else {
+      mode' = Idle
+      on' = none
+      at' = 0
+      grant' = 0
+    }
+  }
+
+  on Revoked(t, c) {
+    require t == on && (mode == Asking || ((mode == Holding || mode == Submitted) && c == grant)) else reject "not-on"
+    if mode == Asking {
+      mode' = Lapsed
+      cancel ask
+    } else {
+      mode' = Idle
+      on' = none
+      at' = 0
+      grant' = 0
+      send t <- Released(from: self, c: c)  // @released
+    }
+  }
+
+  on Retire {
+    require mode != Gone else reject "ended"
+    mode' = Gone
+    on' = none
+    at' = 0
+    grant' = 0
+    if mode == Holding {
+      send on <- Release(from: self, c: grant)
+    }
+    if mode == Asking {
+      cancel ask
+    }
+  }
+
+  step property want-only-idle: action == Want implies pre.mode == Idle
+  step property submit-only-holding: action == Submit implies pre.mode == Holding
+}
+
+// C8: two workers on one sub-task. Transit 5 is the lowest bound the check does not hit (AG1).
+configuration pair {
+  t1 : SubTask { id: 1 }
+  w1 : Worker { slot: 1, begun: true }
+  w2 : Worker { slot: 2, begun: true }
+  inputs { t1.Open, t1.Passed, t1.Unverified, t1.Landed, t1.Unlanded, w1.Want, w1.Submit, w1.Drop, w1.Retire, w2.Want, w2.Submit, w2.Drop, w2.Retire }
+  bounds { transit 5 }
+  invariant no-two-holders: !((w1.mode == Submitted || w1.mode == Holding) && w1.at == 1 && (w2.mode == Submitted || w2.mode == Holding) && w2.at == 1)
+  invariant holder-is-submitted: (t1.st == Verifying || t1.st == Merging) implies ((t1.who == 1 && (w1.mode == Submitted || w1.mode == Gone)) || (t1.who == 2 && (w2.mode == Submitted || w2.mode == Gone)))
+  liveness revoked-releases: t1.st == Revoking leads to t1.who == 0 || (t1.who == 1 && w1.mode == Gone) || (t1.who == 2 && w2.mode == Gone) under fair { t1.Expire, t1.Passed | t1.Unverified, t1.Landed | t1.Unlanded, w1.NoAnswer, w2.NoAnswer }
+  liveness task-ends: t1.st == Open leads to t1.st in { Merged, Failed, Unfinished } under fair { t1.Deadline, t1.Expire, t1.Passed | t1.Unverified, t1.Landed | t1.Unlanded, w1.NoAnswer, w2.NoAnswer }
+  liveness asking-answered-1: w1.mode == Asking leads to w1.mode in { Idle, Holding, Gone } || t1.st in { Merged, Failed, Unfinished } under fair { t1.Expire, t1.Passed | t1.Unverified, t1.Landed | t1.Unlanded }
+  liveness asking-answered-2: w2.mode == Asking leads to w2.mode in { Idle, Holding, Gone } || t1.st in { Merged, Failed, Unfinished } under fair { t1.Expire, t1.Passed | t1.Unverified, t1.Landed | t1.Unlanded }
+}
+
+// C4, C12: a call at full limits reserves 0.09 USD, so two fit and a third is refused. The cap per run is a cap per
+// session (PS18.4).
+budget worker {
+  cap usd 0.25 per run  // @cap
+}

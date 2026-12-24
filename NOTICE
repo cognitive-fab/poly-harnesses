@@ -3,19 +3,20 @@ Copyright 2026 Cognitive Fab LLC
 
 poly-harnesses is licensed under the Apache License, Version 2.0 (see LICENSE).
 
-Two of the harnesses here rebuild the public design of another agent harness.
+Three of the harnesses here rebuild the public design of another agent harness.
 Each was written from that project's public documentation only. No source file
-of either project was opened, and no source, prompt text or other file of
-either project was copied into this repository. Each harness's README lists the
+of any of those projects was opened, and no source, prompt text or other file
+of any of them was copied into this repository. Each harness's README lists the
 documents that were read.
 
 | Folder | Rebuilds | Where its design is published | Its licence |
 |---|---|---|---|
 | harnesses/pi | Pi, a minimal coding agent | github.com/badlogic/pi-mono | MIT |
 | harnesses/dsh | DeepSeek Harness (dsh) | github.com/deepseek-ai/deepseek-harness | MIT |
+| harnesses/agensh | Agensh's cooperation protocol (Microsoft Research) | github.com/microsoft/Agensh | MIT |
 
-Pi and DeepSeek Harness are the names of their projects and belong to their
-authors. This repository is not affiliated with either project.
+Pi, DeepSeek Harness and Agensh are the names of their projects and belong to
+their authors. This repository is not affiliated with any of them.
 
 This repository holds no third-party source and installs no package. The
 harnesses run on poly (github.com/cognitive-fab/poly, Apache-2.0), which the

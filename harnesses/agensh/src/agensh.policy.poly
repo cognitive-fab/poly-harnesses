@@ -1,0 +1,91 @@
+// The policy of agensh's trust scope (SPEC C11). One rule for each effect kind, in C11's order, and no rule that allows
+// "the rest": a kind with no rule would be allowed by the engine, so a test holds that every kind has one (T5). Every
+// egress kind is named by its own rule, so the region source-egress crosses a gate (C11). A person signs this policy
+// before admission (S194). A v1.8 policy reads no payload field, so it decides by the kind the classifier chose (A4).
+module agensh_policy
+
+policy agensh {
+  scope "agensh"
+  obligation outside-denied "A file tool on a path outside the checkout is denied." rule {
+    when proposal.kind == "effect" && effect.kind == "fs.outside"
+    require false else deny  // @outside-denied
+    on unknown deny
+  }
+  obligation unknown-denied "A tool the registry does not know, or a call the classifier could not read, is denied." rule {
+    when proposal.kind == "effect" && effect.kind == "tool.unknown"
+    require false else deny  // @unknown-denied
+    on unknown deny
+  }
+  obligation destroy-escalates "A command that destroys waits for a person's approval; with none, it is denied." rule {
+    when proposal.kind == "effect" && effect.kind == "shell.destroy"
+    require false else escalate
+    on unknown escalate
+  }
+  obligation reads "A read, a search, a read-only command and a read of the board are allowed." rule {
+    when proposal.kind == "effect" && effect.kind in { "fs.read", "fs.search", "shell.read", "board.read" }
+    require proposal.kind == "effect" else deny
+    on unknown deny
+  }
+  obligation writes "A write inside the checkout, and a command that changes it, are allowed: the container is the boundary." rule {
+    when proposal.kind == "effect" && effect.kind in { "fs.write", "shell.write" }
+    require proposal.kind == "effect" else deny
+    on unknown deny
+  }
+  obligation notes "A note to the board is allowed, in the worker's own name." rule {
+    when proposal.kind == "effect" && effect.kind == "board.note"
+    require proposal.kind == "effect" else deny
+    on unknown deny
+  }
+  obligation channel "A post to the task channel is allowed." rule {
+    when proposal.kind == "effect" && effect.kind == "chat.post"
+    require proposal.kind == "effect" else deny
+    on unknown deny
+  }
+  obligation direct "A direct message to a peer is allowed." rule {
+    when proposal.kind == "effect" && effect.kind == "chat.direct"
+    require proposal.kind == "effect" else deny
+    on unknown deny
+  }
+  obligation push "A push of the worker's own branch is allowed." rule {
+    when proposal.kind == "effect" && effect.kind == "git.push"
+    require proposal.kind == "effect" else deny
+    on unknown deny
+  }
+  obligation fetch "A fetch of main into the checkout is allowed." rule {
+    when proposal.kind == "effect" && effect.kind == "git.fetch"
+    require proposal.kind == "effect" else deny
+    on unknown deny
+  }
+  obligation verify "A sub-task's check is allowed." rule {
+    when proposal.kind == "effect" && effect.kind == "work.verify"
+    require proposal.kind == "effect" else deny
+    on unknown deny
+  }
+  obligation merge "A sub-task's merge is allowed: only a SubTask emits it, after a passing check (R19)." rule {
+    when proposal.kind == "effect" && effect.kind == "git.merge"
+    require proposal.kind == "effect" else deny
+    on unknown deny
+  }
+  obligation coordination "A coordination request is allowed; the host acts on it." rule {
+    when proposal.kind == "effect" && effect.kind == "coord.request"
+    require proposal.kind == "effect" else deny
+    on unknown deny
+  }
+  obligation classify "The classifier is allowed." rule {
+    when proposal.kind == "effect" && effect.kind == "tool.classify"
+    require proposal.kind == "effect" else deny
+    on unknown deny
+  }
+  obligation outputs "The scan of a tool's output, and keeping or redacting it, are allowed." rule {
+    when proposal.kind == "effect" && effect.kind in { "output.scan", "output.keep", "output.redact" }
+    require proposal.kind == "effect" else deny
+    on unknown deny
+  }
+  obligation model-calls "A model call is allowed; the budget caps it." rule {
+    when proposal.kind == "effect" && effect.kind == "decision.agent"
+    require proposal.kind == "effect" else deny
+    on unknown deny
+  }
+  never no-outside-file "No file tool on a path outside the checkout is allowed.": allow when proposal.kind == "effect" && effect.kind == "fs.outside"
+  never no-unknown-tool "No unknown tool is allowed.": allow when proposal.kind == "effect" && effect.kind == "tool.unknown"
+}

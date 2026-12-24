@@ -1,0 +1,6 @@
+{
+  "poly": "1",
+  "name": "agensh",
+  "modules": ["src/agensh.poly", "src/agensh.policy.poly"],
+  "handlers": ["src/handlers/classify.mjs", "src/handlers/tools.mjs", "src/handlers/output.mjs", "src/handlers/shared.mjs"]
+}
